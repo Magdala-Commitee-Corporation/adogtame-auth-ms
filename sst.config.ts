@@ -199,7 +199,7 @@ export default $config({
         },
         permissions: [
           ...dbPermissions,
-          ...(emailIdentityArn ? [{ actions: ["ses:SendEmail"], resources: [emailIdentityArn] }] : []),
+          ...(emailIdentityArn ? [{ actions: ["ses:SendEmail"], resources: [emailIdentityArn, emailIdentityArn.replace(/identity\/.*$/, "identity/*")] }] : []),
         ],
       },
       suscripciones: [
