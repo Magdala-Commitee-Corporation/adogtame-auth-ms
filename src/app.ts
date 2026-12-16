@@ -11,6 +11,7 @@ import {
   dependenciaNoDisponible,
   exigirIdentidad,
   noAutenticado,
+  parsearCampos as parsear,
   requiereRol,
   requiereSesion,
   sinPermiso,
@@ -43,7 +44,6 @@ import {
   registroSchema,
   tokenSchema,
 } from "./esquemas.js";
-import { parsearCampos as parsear } from "./lib/zod.js";
 import { guardarFotoDePerfil } from "./foto.js";
 import { cerrarSesionDe, iniciarSesion, leerLogin, leerLogout } from "./login.js";
 import { publishPending, type Publicador } from "./lib/outbox.js";

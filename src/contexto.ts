@@ -2,8 +2,8 @@
  * What the account flows need besides the request: database, sessions, email links and the
  * dependencies on other services. Built by `app.ts` (HTTP), `internal.ts` and the events consumer.
  */
-import { dependenciaNoDisponible } from "@adogtame/shared";
-import type { ClienteInterno } from "@adogtame/shared/internal";
+import { type PerroTarjeta } from "@adogtame/shared";
+import { type ClienteInterno, conErroresComoDependencia } from "@adogtame/shared/internal";
 import type { Db } from "./db/client.js";
 import type { SessionStore } from "./sessions.js";
 import type { TokenStore } from "./tokens.js";
@@ -24,33 +24,32 @@ export interface VerificadorRequests {
   existeSolicitudRefugioPendiente(correo: string, requestId?: string): Promise<boolean>;
 }
 
-export interface PerroDePublicador {
-  idPerro: string;
-  nombre: string;
-  estado: string;
-  fotoPrincipal: string | null;
-  fechaPublicacion: string;
-}
+/** Tarjeta de perro del perfil público (`PerroResumen` de la web). */
+export type PerroDePublicador = Pick<PerroTarjeta, "idPerro" | "nombre" | "fechaNacimiento" | "tamano" | "sexo" | "estado" | "fotoPrincipal" | "fechaPublicacion">;
 
 export interface ListadorDogs {
   listarPerrosDePublicador(idPublicador: string, requestId?: string): Promise<PerroDePublicador[]>;
 }
 
 /** The call fails (service missing, timeout, error) -> 503 `DEPENDENCIA_NO_DISPONIBLE` (documented in the README). */
-export const crearVerificadorRequests = (cliente: ClienteInterno<"requests">): VerificadorRequests => ({
-  async existeSolicitudRefugioPendiente(correo, requestId) {
-    try {
-      return (await cliente.llamar("existeSolicitudRefugioPendiente", { correo }, { requestId })).existe;
-    } catch (error) {
-      console.error(JSON.stringify({ servicio: "auth", mensaje: "Requests no respondió", error: String(error) }));
-      throw dependenciaNoDisponible(503, "No pudimos comprobar el correo. Inténtalo de nuevo en unos minutos.");
-    }
-  },
-});
+export const crearVerificadorRequests = (cliente: ClienteInterno<"requests">): VerificadorRequests => {
+  const seguro = conErroresComoDependencia(cliente, {
+    errores: "todos",
+    mensaje: "No pudimos comprobar el correo. Inténtalo de nuevo en unos minutos.",
+    alFallar: (error) => console.error(JSON.stringify({ servicio: "auth", mensaje: "Requests no respondió", error: String(error) })),
+  });
+  return {
+    async existeSolicitudRefugioPendiente(correo, requestId) {
+      return (await seguro.llamar("existeSolicitudRefugioPendiente", { correo }, { requestId })).existe;
+    },
+  };
+};
 
 export const crearListadorDogs = (cliente: ClienteInterno<"dogs">): ListadorDogs => ({
   async listarPerrosDePublicador(idPublicador, requestId) {
     const r = await cliente.llamar("listarPerrosDePublicador", { idPublicador, limite: 50 }, { requestId });
-    return r.perros.map(({ idPerro, nombre, estado, fotoPrincipal, fechaPublicacion }) => ({ idPerro, nombre, estado, fotoPrincipal, fechaPublicacion }));
+    return r.perros.map(({ idPerro, nombre, fechaNacimiento, tamano, sexo, estado, fotoPrincipal, fechaPublicacion }) => ({
+      idPerro, nombre, fechaNacimiento, tamano, sexo, estado, fotoPrincipal, fechaPublicacion,
+    }));
   },
 });
