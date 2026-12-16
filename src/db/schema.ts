@@ -105,6 +105,19 @@ export const refugio = pgTable(
   ],
 );
 
+/**
+ * Shelter accounts created from an approved request (flow F2). The request id is the idempotency key
+ * of `crearCuentaRefugio`: repeating the call returns the same account.
+ */
+export const cuentaPorSolicitud = pgTable("cuenta_por_solicitud", {
+  idSolicitud: uuid("id_solicitud").primaryKey(),
+  idUsuario: uuid("id_usuario")
+    .notNull()
+    .unique()
+    .references(() => usuario.idUsuario),
+  fechaCreacion: timestamp("fecha_creacion", { withTimezone: true }).notNull().defaultNow(),
+});
+
 /** Events waiting to be published to SNS (adog_ARCH.md §4.2). */
 export const outbox = pgTable(
   "outbox",

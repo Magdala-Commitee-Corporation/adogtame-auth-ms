@@ -26,7 +26,7 @@ describe("users: create", () => {
     assert.equal(res.status, 201);
     const body = await json(res);
     assert.equal(body.correo, "ana@example.com");
-    assert.equal(body.rol.codigo, "MIEMBRO");
+    assert.equal(body.rol, "MIEMBRO");
     assert.equal(body.perfil.tipo, "persona");
     assert.equal(body.perfil.nombre, "Ana Pérez");
     assert.equal(body.correoConfirmado, false);
@@ -113,8 +113,9 @@ describe("users: delete and restore", () => {
     assert.equal(res.status, 200);
     assert.equal((await json(res)).eliminado, true);
     assert.equal((await json(await call("GET", "/users"))).length, 0);
+    // Creating the account also sent the define-password link (`CorreoSolicitado`).
     assert.deepEqual(
-      published.map((e) => [e.tipo, (e.datos as { idUsuario: string }).idUsuario]),
+      published.filter((e) => e.tipo !== "CorreoSolicitado").map((e) => [e.tipo, (e.datos as { idUsuario: string }).idUsuario]),
       [["CuentaEliminada", ana.idUsuario]],
     );
 
@@ -140,6 +141,7 @@ describe("users: delete and restore", () => {
   test("an event that failed to publish is sent by the next request", async () => {
     const { call, published, setFailPublish } = await createTestApp();
     const ana = await json(await call("POST", "/users", { correo: "ana@example.com", rol: "MIEMBRO", persona: persona() }));
+    published.length = 0;
     setFailPublish(true);
     assert.equal((await call("DELETE", `/users/${ana.idUsuario}`)).status, 200);
     assert.equal(published.length, 0);

@@ -18,3 +18,19 @@ export const verifyPassword = async (password: string, stored: string): Promise<
   const actual = await scryptAsync(password, Buffer.from(salt, "base64"), expected.length);
   return timingSafeEqual(actual, expected);
 };
+
+// ---------- Rule (RNF-03, RN-54) ----------
+
+export const MIN_CONTRASENA = 8;
+export const MAX_CONTRASENA = 128;
+
+/**
+ * Same rule as the web client (`errorContrasena`): at least 8 characters with letters and digits.
+ * The maximum bounds the scrypt cost of a request.
+ */
+export const errorDeContrasena = (c: string): string | undefined => {
+  if (c.length < MIN_CONTRASENA) return `La contraseña debe tener al menos ${MIN_CONTRASENA} caracteres.`;
+  if (c.length > MAX_CONTRASENA) return `La contraseña no puede superar los ${MAX_CONTRASENA} caracteres.`;
+  if (!/[A-Za-z]/.test(c) || !/\d/.test(c)) return "La contraseña debe incluir letras y números.";
+  return undefined;
+};
