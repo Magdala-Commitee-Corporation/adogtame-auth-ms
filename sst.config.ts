@@ -54,6 +54,32 @@ export default $config({
 
     const authEventsTopicArn = topicArn("auth");
 
+    // Base of the web app (links sent by email: /confirmar-correo, /restablecer-contrasena, ...).
+    const webBase = `https://${base}`;
+
+    // Parameters of other services and of infra, read at deploy time. They are optional: if the service
+    // is not deployed yet this deploy still works and the routes that need it answer 503 at runtime.
+    const paramsDe = async (path: string) => {
+      const r = await aws.ssm.getParametersByPath({ path: `/adogtame/${$app.stage}/${path}`, withDecryption: false });
+      return (name: string) => r.values[r.names.indexOf(`/adogtame/${$app.stage}/${path}/${name}`)] as string | undefined;
+    };
+    const requestsParam = await paramsDe("requests");
+    const dogsParam = await paramsDe("dogs");
+    const emailParam = await paramsDe("email");
+    const requestsFn = requestsParam("internal-fn");
+    const requestsFnArn = requestsParam("internal-fn-arn");
+    const dogsFn = dogsParam("internal-fn");
+    const dogsFnArn = dogsParam("internal-fn-arn");
+    const rootParams = await aws.ssm.getParametersByPath({ path: `/adogtame/${$app.stage}`, withDecryption: false });
+    const photosBucket = rootParams.values[rootParams.names.indexOf(`/adogtame/${$app.stage}/photos-bucket-name`)] as string | undefined;
+    const invokePermissions = [
+      ...(requestsFnArn ? [{ actions: ["lambda:InvokeFunction"], resources: [requestsFnArn] }] : []),
+      ...(dogsFnArn ? [{ actions: ["lambda:InvokeFunction"], resources: [dogsFnArn] }] : []),
+    ];
+    const storagePermissions = photosBucket
+      ? [{ actions: ["s3:PutObject", "s3:GetObject", "s3:DeleteObject"], resources: [`arn:aws:s3:::${photosBucket}/*`] }]
+      : [];
+
     const dbPermissions = db
       ? [
           {
@@ -100,8 +126,15 @@ export default $config({
       handler: "src/handlers/internal.handler",
       timeout: "30 seconds",
       link: [sessions],
-      environment: { STAGE: $app.stage, SESSIONS_TABLE: sessions.name, ...dbEnvironment },
-      permissions: dbPermissions,
+      environment: {
+        STAGE: $app.stage,
+        SESSIONS_TABLE: sessions.name,
+        WEB_BASE_URL: webBase,
+        AUTH_EVENTS_TOPIC_ARN: authEventsTopicArn,
+        ...dbEnvironment,
+      },
+      // crearCuentaRefugio leaves its CorreoSolicitado events in the outbox and publishes them afterwards.
+      permissions: [{ actions: ["sns:Publish"], resources: [authEventsTopicArn] }, ...dbPermissions],
     });
     new aws.ssm.Parameter("InternalFunctionName", {
       name: `/adogtame/${$app.stage}/auth/internal-fn`,
@@ -125,9 +158,19 @@ export default $config({
           STAGE: $app.stage,
           SESSIONS_TABLE: sessions.name,
           AUTH_EVENTS_TOPIC_ARN: authEventsTopicArn,
+          WEB_BASE_URL: webBase,
+          PHOTOS_BUCKET: photosBucket ?? "",
+          PHOTOS_DOMAIN: base,
+          INTERNAL_FN_REQUESTS: requestsFn ?? "",
+          INTERNAL_FN_DOGS: dogsFn ?? "",
           ...dbEnvironment,
         },
-        permissions: [{ actions: ["sns:Publish"], resources: [authEventsTopicArn] }, ...dbPermissions],
+        permissions: [
+          { actions: ["sns:Publish"], resources: [authEventsTopicArn] },
+          ...dbPermissions,
+          ...invokePermissions,
+          ...storagePermissions,
+        ],
       },
       { auth: { lambda: sessionAuthorizer.id } },
     );
@@ -140,7 +183,26 @@ export default $config({
       visibilityTimeout: "6 minutes",
       dlq: { queue: eventsDlq.arn, retry: 5 },
     });
-    events.subscribe({ handler: "src/handlers/events.handler", timeout: "60 seconds" });
+    // The consumer sends the emails (SES) and applies RescatistaAprobado (Aurora + sessions). In dev it logs the
+    // links because SES is in sandbox (PLAN.md, Email).
+    const emailSender = emailParam("sender");
+    const emailIdentityArn = emailParam("identity-arn");
+    events.subscribe({
+      handler: "src/handlers/events.handler",
+      timeout: "60 seconds",
+      link: [sessions],
+      environment: {
+        STAGE: $app.stage,
+        SESSIONS_TABLE: sessions.name,
+        EMAIL_SENDER: emailSender ?? `no-reply@${base}`,
+        EMAIL_LOG_LINKS: $app.stage === "dev" ? "true" : "false",
+        ...dbEnvironment,
+      },
+      permissions: [
+        ...dbPermissions,
+        ...(emailIdentityArn ? [{ actions: ["ses:SendEmail"], resources: [emailIdentityArn] }] : []),
+      ],
+    });
     sst.aws.SnsTopic.get("RequestsEvents", topicArn("requests")).subscribeQueue("RequestsEventsToQueue", events, {
       filter: { tipo: ["RescatistaAprobado"] },
     });

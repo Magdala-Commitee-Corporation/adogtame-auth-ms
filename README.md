@@ -15,37 +15,88 @@ La API limita el tráfico a 50 peticiones por segundo con ráfagas de 100 y resp
 
 ## Datos
 
-- **PostgreSQL** (base `auth` en el cluster de Aurora de `adogtame-infra`): `usuario`, `rol`, `usuario_rol`, `persona`, `refugio` y `outbox`. El esquema está en `src/db/schema.ts` y las migraciones en `drizzle/`. Acceso con Drizzle por la Data API, sin VPC. El cluster se pausa a los 5 minutos sin uso; la primera petición después tarda unos 15 s más.
-- **DynamoDB** (tabla `Sessions`): sesiones y enlaces de correo por hash, con TTL en `expiraEn`.
+- **PostgreSQL** (base `auth` en el cluster de Aurora de `adogtame-infra`): `usuario`, `rol`, `usuario_rol`, `persona`, `refugio`, `cuenta_por_solicitud` y `outbox`. El esquema está en `src/db/schema.ts` y las migraciones en `drizzle/`. Acceso con Drizzle por la Data API, sin VPC. El cluster se pausa a los 5 minutos sin uso; la primera petición después tarda unos 15 s más.
+- **DynamoDB** (tabla `Sessions`): sesiones (`SESSION#hash`), enlaces de correo (`TOKEN#hash`) y eventos procesados (`EVENT#id`), con TTL en `expiraEn`.
 - Hoy solo la etapa `dev` tiene base. En `prod`, las rutas que la usan responden `503 DEPENDENCIA_NO_DISPONIBLE`.
 
 Detalle en `adog_MS.md` §3.2.
 
 ## API
 
-La identidad de cada petición la entrega el autorizador (ver abajo); el servicio la lee con `identidad()` de `@adogtame/shared` y nunca de lo que envía el cliente. Las rutas llevan el prefijo `/api/auth` por CloudFront (por ejemplo `POST /api/auth/login`).
+La identidad de cada petición la entrega el autorizador (ver abajo); el servicio la lee con `identidad()` de `@adogtame/shared` y nunca de lo que envía el cliente. Las rutas llevan el prefijo `/api/auth` por CloudFront (por ejemplo `POST /api/auth/login`). Los errores siguen el contrato común `{ codigo, mensaje, detalles? }` (`detalles: [{ campo, mensaje }]` en `VALIDACION`).
 
-| Método y ruta | Quién | Descripción |
-|---|---|---|
-| `GET /health` | Público | Estado del servicio y si tiene base configurada. |
-| `GET /roles` | Público | Catálogo de los 4 roles. |
-| `POST /login` | Visitante | Cuerpo `{ correo, contrasena }`. Valida credenciales, correo confirmado y cuenta no eliminada; abre la sesión con la *cookie* `adog_sesion`. «Usuario o contraseña incorrectos.» en todos los casos de credenciales, sin revelar si el correo existe. |
-| `POST /logout` | Registrado | Cuerpo opcional `{ todas?: boolean }`. Cierra la sesión actual o todas las del usuario (RF-34) y borra la *cookie*. Responde 204. |
-| `GET /me` | Registrado | Cuenta, perfil y rol propios. La edición del perfil es de otra tarea. |
-| `GET /users?rol=&q=&incluirEliminados=` | ADMINISTRADOR | Lista usuarios con su rol y perfil. |
-| `POST /users` | ADMINISTRADOR | Crea usuario, rol y perfil (persona o refugio) en una transacción. |
-| `GET /users/{id}` | ADMINISTRADOR | Obtiene un usuario. |
-| `PATCH /users/{id}` | ADMINISTRADOR | Edita el perfil (no correo, contraseña ni rol). |
-| `DELETE /users/{id}` | ADMINISTRADOR | Borrado lógico; nunca deja el sistema sin administradores. Cierra sus sesiones y publica `CuentaEliminada`. |
-| `POST /users/{id}/restore` | ADMINISTRADOR | Restaura la cuenta. Publica `CuentaRestaurada`. |
+Quién: **V** visitante (con o sin sesión), **R** cualquier usuario registrado, **A** ADMINISTRADOR.
 
-Los errores siguen el contrato común (`{ codigo, mensaje, detalles? }`); sin sesión responden 401 `NO_AUTENTICADO` y con otro rol 403 `SIN_PERMISO`.
+| Método y ruta | Quién | RF | Descripción |
+|---|---|---|---|
+| `GET /health` | V | | Estado del servicio. |
+| `GET /roles` | V | | Catálogo de los 4 roles. |
+| `POST /register` | V | RF-05 | `{ nombre, correo, contrasena, telefono, fechaNacimiento, descripcion? }` → 201 `{ mensaje }`. Crea un MIEMBRO sin confirmar y envía el enlace (24 h). 409 `CORREO_EN_USO` si el correo es de cualquier cuenta (también eliminada) o de una solicitud de refugio pendiente; 503 si `Requests` no responde. |
+| `POST /email/confirm` | V | RF-05 | `{ token }` → 204. Enlace de un solo uso; 409 «El enlace no es válido o ha caducado.» |
+| `POST /email/resend` | V | RF-05 | `{ correo }` → 204 siempre. Reenvía la confirmación si la cuenta existe y no está confirmada (extra, flujo F1). |
+| `POST /login` | V | RF-07 | `{ correo, contrasena }` → `{ idUsuario, rol }` y *cookie* `adog_sesion`. «Usuario o contraseña incorrectos.» sin revelar si el correo existe; con la contraseña correcta y sin confirmar, «Debes confirmar tu correo antes de iniciar sesión.» |
+| `POST /logout` | R | RF-34 | `{ todas?: boolean }` → 204. Cierra la sesión actual o todas. |
+| `POST /password/forgot` | V | RF-08 | `{ correo }` → 204 exista o no (RN-03). Enlace de 10 min. |
+| `POST /password/reset` | V | RF-08 | `{ token, contrasena }` → 204. Cierra **todas** las sesiones; también confirma el correo (sirve para una cuenta sin contraseña con el enlace vencido, RN-13). |
+| `POST /password/define` | V | RF-25, RF-26 | `{ token, contrasena }` → 204. Cuentas creadas por aprobación o por un administrador; el enlace confirma el correo. |
+| `PUT /me/password` | R | RF-10 | `{ contrasenaActual, contrasenaNueva }` → 204. 400 con `detalles[0].campo = contrasenaActual` si no coincide. Cierra las demás sesiones y mantiene la actual. |
+| `GET /me` | R | RF-09 | Cuenta propia: `{ idUsuario, correo, correoConfirmado, rol, nombre, telefono, perfil: { tipo, idPersona\|idRefugio, ..., fotoUrl } }`. |
+| `PUT /me` | R | RF-09 | Campos del perfil planos: persona `{ nombre, telefono, fechaNacimiento, descripcion }`; refugio `{ nombreInstitucion, ubicacion, telefono, descripcion, fechaCreacion, paginaWeb }`. Parcial. Rechaza (400) correo, contraseña, rol y cualquier otro campo (RN-04, RN-08). |
+| `POST /me/photo` | R | RF-09 | Multipart (`file`, como lo envía la web) o la imagen como cuerpo. Máx. 2 MB, JPEG/PNG/WebP por sus bytes, sin metadatos. Se guarda en `perfiles/<idUsuario>/` y devuelve la cuenta con `perfil.fotoUrl` (la clave). |
+| `POST /me/email` | R | RF-31 | `{ contrasenaActual, correoNuevo }` → 204. Comprueba unicidad y envía el enlace (10 min) al **nuevo** correo; un pedido nuevo invalida el anterior. |
+| `POST /me/email/confirm` | V | RF-31 | `{ token }` → 204. Cambia el correo tras comprobar de nuevo la unicidad (409 `CORREO_EN_USO`). No exige sesión: el enlace es el secreto (la especificación dice «Registrado»). |
+| `DELETE /me` | R, no A | RF-11 | → 204. Baja lógica, cierra sesiones, publica `CuentaEliminada`. Un ADMINISTRADOR recibe 403. |
+| `GET /rescuers`, `GET /shelters` | V | RF-03 | `?q=` opcional. `[{ idUsuario, rol, nombre, fotoUrl, descripcion, ubicacion }]` de cuentas activas con ese rol (verificadas). |
+| `GET /users/{id}` | V | RF-03, RF-04 | Perfil público `{ ...resumen, verificado, paginaWeb, perros, telefono?, correo? }`; teléfono y correo solo con sesión (RN-15). Perros de `Dogs` (lista vacía si `Dogs` no responde). Cuenta eliminada o inexistente: 404. Un ADMINISTRADOR ve también las eliminadas y recibe además los datos de cuenta. |
+| `POST /users` | A | RF-26 | `{ correo, rol, ...campos del perfil }` (también acepta `persona`/`refugio` anidados) → 201. Sin contraseña: enlace de 10 min para definirla. Mismas comprobaciones de correo que el registro. |
+| `GET /users` | A | RF-27 | `?rol=&q=&incluirEliminados=true`. `[{ idUsuario, correo, rol, nombre, telefono, eliminado, perfil, ... }]`. |
+| `PUT /users/{id}` (y `PATCH`) | A | RF-27 | Campos del perfil; nunca correo, contraseña ni rol. |
+| `DELETE /users/{id}` | A | RF-28 | Baja lógica. 409 si es la propia cuenta o el último administrador; cierra sus sesiones; publica `CuentaEliminada`. |
+| `POST /users/{id}/restore` | A | RF-28 | Restaura y publica `CuentaRestaurada`. |
+
+**Ejemplos**
+
+```http
+POST /api/auth/register
+{ "nombre": "Ana Pérez", "correo": "ana@example.com", "contrasena": "Clave-Segura-1", "telefono": "0991234567", "fechaNacimiento": "1995-05-10" }
+→ 201 { "mensaje": "Cuenta creada. Revisa tu correo para confirmarla." }
+
+POST /api/auth/email/confirm   { "token": "<del enlace>" }   → 204
+POST /api/auth/login           { "correo": "ana@example.com", "contrasena": "Clave-Segura-1" }
+→ 200 { "idUsuario": "…", "rol": "MIEMBRO" }   Set-Cookie: adog_sesion=…; HttpOnly; Secure; SameSite=Lax; Path=/
+
+GET /api/auth/me
+→ 200 { "idUsuario": "…", "correo": "ana@example.com", "correoConfirmado": true, "rol": "MIEMBRO", "nombre": "Ana Pérez",
+        "telefono": "0991234567", "perfil": { "tipo": "persona", "idPersona": "…", "nombre": "Ana Pérez", "telefono": "0991234567",
+        "fechaNacimiento": "1995-05-10", "descripcion": null, "fotoUrl": null }, "eliminado": false, … }
+
+PUT /api/auth/me/password      { "contrasenaActual": "Clave-Segura-1", "contrasenaNueva": "Otra-Clave-2" }  → 204
+PUT /api/auth/me/password      { "contrasenaActual": "mala", "contrasenaNueva": "Otra-Clave-2" }
+→ 400 { "codigo": "VALIDACION", "mensaje": "Revisa los datos ingresados.", "detalles": [{ "campo": "contrasenaActual", "mensaje": "La contraseña actual no es correcta." }] }
+
+POST /api/auth/users   { "correo": "refugio@example.com", "rol": "REFUGIO", "nombreInstitucion": "Huellitas", "ubicacion": "Quito", "telefono": "0987654321" }
+→ 201 { "idUsuario": "…", "rol": "REFUGIO", "correoConfirmado": false, "nombre": "Huellitas", … }
+
+DELETE /api/auth/users/<mi id>
+→ 409 { "codigo": "CONFLICTO", "mensaje": "No puedes eliminar tu propia cuenta." }
+```
+
+**Contraseñas** (RNF-03, RN-54): mínimo 8 y máximo 128 caracteres, con letras y números (la misma regla que `errorContrasena` de la web). Se guardan con scrypt y sal.
+
+**Enlaces de correo** (RNF-06): elementos `TOKEN#sha256(token)` en la tabla `Sessions`, de un solo uso (`DeleteItem` condicional con tipo y vigencia), 24 h para confirmar el registro y 10 min para el resto; emitir uno invalida el anterior del mismo tipo (índice `PorUsuario`). El correo sale por el evento `CorreoSolicitado`, guardado en el *outbox* en la misma transacción que la cuenta; el consumidor de la cola `Events` lo envía con el adaptador de SES. Los enlaces apuntan a `WEB_BASE_URL` (`https://dev.adogtame.vieerr.xyz` en `dev`) y en `dev` el consumidor también los escribe en el registro (`EMAIL_LOG_LINKS=true`, el SES está en *sandbox*). Los eventos ya procesados se marcan en DynamoDB (`EVENT#id`, 7 días): enviar un correo no despierta Aurora.
+
+**Dependencias.** El registro, la creación de usuarios por un administrador y el cambio de correo preguntan a `Requests` (`existeSolicitudRefugioPendiente`). Si `Requests` no está desplegado (sin `INTERNAL_FN_REQUESTS`), no responde o falla, esas rutas responden **503 `DEPENDENCIA_NO_DISPONIBLE`** y no crean nada. El perfil público pide los perros a `Dogs`; si falla, devuelve `perros: []`.
 
 ## Sesiones y autorizador (ADO-18)
 
 - **Sesión:** *cookie* `adog_sesion` (32 bytes aleatorios en base64url; `HttpOnly; Secure; SameSite=Lax; Path=/`). En la tabla `Sessions` solo se guarda `SESSION#sha256(token)` con el rol y los perfiles. Caduca a los 30 minutos sin actividad: `expiraEn` (TTL) se vuelve a comprobar en cada lectura y la última actividad se actualiza como máximo una vez por minuto. El índice `PorUsuario` permite cerrar todas las sesiones de un usuario (`cerrarTodasLasSesiones`) o cambiar su rol sin que vuelva a iniciar sesión (`actualizarRolDeSesiones`). La lógica está en `src/sessions.ts`.
 - **Autorizador** (`src/handlers/authorizer.ts`): Lambda de API Gateway HTTP (payload 2.0, respuesta simple, sin caché, sin fuente de identidad). Siempre autoriza y entrega `{ idUsuario, rol, idPersona, idRefugio }`, con cadenas vacías para un visitante o una sesión inválida. Solo lee DynamoDB, nunca despierta Aurora. Su ARN está en SSM `/adogtame/<stage>/auth/authorizer-arn`; los demás servicios lo conectan como se explica en el README de `@adogtame/shared`.
-- **Lambda `Internal`** (`src/handlers/internal.ts`): operaciones internas para otros servicios. Implementada: `validarSesion`. Pendientes (lanzan «no implementado»): `obtenerPublicadores`, `obtenerContactoSolicitante`, `existeCuentaConCorreo`, `crearCuentaRefugio`. Su nombre y ARN están en SSM `/adogtame/<stage>/auth/internal-fn` y `internal-fn-arn`.
+- **Lambda `Internal`** (`src/handlers/internal.ts`): operaciones internas para otros servicios, con los contratos de `@adogtame/shared/contracts`. Su nombre y ARN están en SSM `/adogtame/<stage>/auth/internal-fn` y `internal-fn-arn`.
+  - `validarSesion`: identidad de un token (solo lee DynamoDB).
+  - `obtenerPublicadores { ids, conContacto }` y `obtenerContactoSolicitante { ids }`: datos en lote (nombre, foto, tipo de cuenta, verificación, contacto); incluyen las cuentas eliminadas con `eliminado: true`; los ids desconocidos no aparecen.
+  - `existeCuentaConCorreo { correo }`: cuenta activa o eliminada.
+  - `crearCuentaRefugio { idSolicitud, correo, refugio }` (flujo F2): en su propia transacción crea la cuenta (correo confirmado, sin contraseña, rol REFUGIO), el perfil, el registro `cuenta_por_solicitud` (clave de idempotencia) y dos eventos `CorreoSolicitado`: el aviso `verificacionAprobada` (la plantilla compartida no lleva enlace) y `definirContrasena` con el enlace de 10 min. Repetir la llamada devuelve la misma cuenta con `creada: false` y no envía nada. 409 `CONFLICTO` si el correo ya es de una cuenta; no consulta a `Requests`. Tras la operación publica los eventos pendientes.
+- **Consumidor de eventos** (`src/consumer.ts`, cola `Events`): `CorreoSolicitado` envía el correo; `RescatistaAprobado` cambia MIEMBRO a RESCATISTA (solo desde MIEMBRO; otros roles no se tocan) y actualiza las sesiones vivas con `actualizarRolDeSesiones`, de modo que rige sin volver a iniciar sesión.
 
 ## Primer administrador
 
@@ -71,6 +122,7 @@ Base de datos (después de `npm run db:bootstrap -- dev` en `adogtame-infra`):
 npm run db:generate          # nueva migración tras cambiar src/db/schema.ts
 npm run db:migrate -- dev    # aplica las migraciones
 npm run db:seed -- dev       # carga los roles
+npm run db:seed-admin        # primer administrador (ver arriba)
 ```
 
 Requiere el perfil de AWS `bier-personal`.
