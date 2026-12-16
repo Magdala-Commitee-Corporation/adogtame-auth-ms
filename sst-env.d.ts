@@ -10,17 +10,13 @@ declare module "sst" {
       "type": "sst.aws.ApiGatewayV2"
       "url": string
     }
-    "AuthEvents": {
-      "arn": string
-      "type": "sst.aws.SnsTopic"
-    }
     "Authorizer": {
       "name": string
       "type": "sst.aws.Function"
     }
     "Events": {
-      "type": "sst.aws.Queue"
-      "url": string
+      "name": string
+      "type": "sst.aws.Function"
     }
     "EventsDlq": {
       "type": "sst.aws.Queue"
@@ -29,10 +25,6 @@ declare module "sst" {
     "Internal": {
       "name": string
       "type": "sst.aws.Function"
-    }
-    "RequestsEvents": {
-      "arn": string
-      "type": "sst.aws.SnsTopic"
     }
     "Sessions": {
       "name": string
