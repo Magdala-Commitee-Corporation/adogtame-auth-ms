@@ -1,3 +1,5 @@
+import { type Identidad } from "@adogtame/shared";
+import { entornoConIdentidad } from "@adogtame/shared/testing";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";
 import { migrate } from "drizzle-orm/pglite/migrator";
@@ -6,8 +8,10 @@ import type { Db } from "../src/db/client.js";
 import * as schema from "../src/db/schema.js";
 import { seed } from "../src/db/seed.js";
 import type { Evento } from "../src/lib/outbox.js";
+import type { SessionStore, SesionItem } from "../src/sessions.js";
 
-export const ADMIN_KEY = "test-admin-key";
+export const ID_ADMIN = "00000000-0000-4000-8000-0000000000aa";
+export const ADMIN: Identidad = { idUsuario: ID_ADMIN, rol: "ADMINISTRADOR", idPersona: ID_ADMIN, idRefugio: null };
 
 /** In-process PostgreSQL (PGlite) with the real migrations and seed: no Docker, no AWS. */
 export const createTestDb = async (): Promise<Db> => {
@@ -17,26 +21,61 @@ export const createTestDb = async (): Promise<Db> => {
   return db as unknown as Db;
 };
 
+/** In-memory `SessionStore` (the real one is DynamoDB, verified by the smoke test against `dev`). */
+export const createMemorySessionStore = () => {
+  const items = new Map<string, SesionItem>();
+  const store: SessionStore = {
+    get: async (pk) => {
+      const i = items.get(pk);
+      return i ? { ...i } : undefined;
+    },
+    put: async (item) => void items.set(item.pk, { ...item }),
+    touch: async (pk, ultimaActividad, expiraEn) => {
+      const i = items.get(pk);
+      if (i) Object.assign(i, { ultimaActividad, expiraEn });
+    },
+    delete: async (pk) => void items.delete(pk),
+    listarPorUsuario: async (idUsuario) => [...items.values()].filter((i) => i.idUsuario === idUsuario).map((i) => i.pk),
+    actualizarRol: async (pk, datos) => {
+      const i = items.get(pk);
+      if (i) Object.assign(i, datos);
+    },
+  };
+  return { store, items };
+};
+
 export const createTestApp = async () => {
   const db = await createTestDb();
+  const { store, items } = createMemorySessionStore();
   const published: Evento[] = [];
   let failPublish = false;
   const app = createApp({
     db,
-    adminKey: ADMIN_KEY,
+    sessions: store,
     stage: "test",
     publish: async (evento) => {
       if (failPublish) throw new Error("SNS down");
       published.push(evento);
     },
   });
-  const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = { "x-admin-key": ADMIN_KEY }) =>
-    app.request(path, {
-      method,
-      headers: { "content-type": "application/json", ...headers },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-  return { app, db, call, published, setFailPublish: (v: boolean) => (failPublish = v) };
+  /** `identidad`: lo que entregaría el autorizador. Por omisión, un administrador. `null` = visitante. */
+  const call = (
+    method: string,
+    path: string,
+    body?: unknown,
+    identidad: Identidad | null = ADMIN,
+    headers: Record<string, string> = {},
+  ) =>
+    app.request(
+      path,
+      {
+        method,
+        headers: { "content-type": "application/json", ...headers },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      },
+      entornoConIdentidad(identidad),
+    );
+  return { app, db, call, published, sessions: store, items, setFailPublish: (v: boolean) => (failPublish = v) };
 };
 
 export const persona = (extra: Record<string, unknown> = {}) => ({

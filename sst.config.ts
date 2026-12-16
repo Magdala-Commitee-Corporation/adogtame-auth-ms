@@ -52,44 +52,85 @@ export default $config({
       ttl: "expiraEn",
     });
 
-    // Temporary key for the administration routes until the session
-    // authorizer exists (ADO-18). Empty keeps them closed.
-    const adminApiKey = new sst.Secret("AdminApiKey", "");
-
     const authEventsTopicArn = topicArn("auth");
 
-    // One function for the whole HTTP API (Hono). Public functions: 30 s (adog_ARCH.md §4.4).
-    api.route("$default", {
-      handler: "src/handlers/api.handler",
+    const dbPermissions = db
+      ? [
+          {
+            actions: [
+              "rds-data:ExecuteStatement",
+              "rds-data:BatchExecuteStatement",
+              "rds-data:BeginTransaction",
+              "rds-data:CommitTransaction",
+              "rds-data:RollbackTransaction",
+            ],
+            resources: [db.clusterArn],
+          },
+          { actions: ["secretsmanager:GetSecretValue"], resources: [db.secretArn] },
+        ]
+      : [];
+    const dbEnvironment = {
+      DB_NAME: "auth",
+      DB_RESOURCE_ARN: db?.clusterArn ?? "",
+      DB_SECRET_ARN: db?.secretArn ?? "",
+    };
+
+    // Session authorizer (ADO-18). It always authorizes and hands the identity to the route
+    // (empty strings for a visitor). It only reads DynamoDB, so it never wakes Aurora.
+    // Every service attaches it from its ARN in SSM (see the README of @adogtame/shared).
+    const authorizerFn = new sst.aws.Function("Authorizer", {
+      handler: "src/handlers/authorizer.handler",
+      timeout: "10 seconds",
+      link: [sessions],
+      environment: { SESSIONS_TABLE: sessions.name },
+    });
+    // No identity source and no cache: API Gateway runs it on every request, with or without cookie.
+    const sessionAuthorizer = api.addAuthorizer({
+      name: "Session",
+      lambda: { function: authorizerFn.arn, identitySources: [], ttl: "0 seconds", payload: "2.0", response: "simple" },
+    });
+    new aws.ssm.Parameter("AuthorizerArn", {
+      name: `/adogtame/${$app.stage}/auth/authorizer-arn`,
+      type: "String",
+      value: authorizerFn.arn,
+    });
+
+    // Internal operations (adog_MS.md §3.4): invoked by the other services, not behind API Gateway.
+    const internalFn = new sst.aws.Function("Internal", {
+      handler: "src/handlers/internal.handler",
       timeout: "30 seconds",
       link: [sessions],
-      environment: {
-        STAGE: $app.stage,
-        DB_NAME: "auth",
-        DB_RESOURCE_ARN: db?.clusterArn ?? "",
-        DB_SECRET_ARN: db?.secretArn ?? "",
-        ADMIN_API_KEY: adminApiKey.value,
-        AUTH_EVENTS_TOPIC_ARN: authEventsTopicArn,
-      },
-      permissions: [
-        { actions: ["sns:Publish"], resources: [authEventsTopicArn] },
-        ...(db
-          ? [
-              {
-                actions: [
-                  "rds-data:ExecuteStatement",
-                  "rds-data:BatchExecuteStatement",
-                  "rds-data:BeginTransaction",
-                  "rds-data:CommitTransaction",
-                  "rds-data:RollbackTransaction",
-                ],
-                resources: [db.clusterArn],
-              },
-              { actions: ["secretsmanager:GetSecretValue"], resources: [db.secretArn] },
-            ]
-          : []),
-      ],
+      environment: { STAGE: $app.stage, SESSIONS_TABLE: sessions.name, ...dbEnvironment },
+      permissions: dbPermissions,
     });
+    new aws.ssm.Parameter("InternalFunctionName", {
+      name: `/adogtame/${$app.stage}/auth/internal-fn`,
+      type: "String",
+      value: internalFn.name,
+    });
+    new aws.ssm.Parameter("InternalFunctionArn", {
+      name: `/adogtame/${$app.stage}/auth/internal-fn-arn`,
+      type: "String",
+      value: internalFn.arn,
+    });
+
+    // One function for the whole HTTP API (Hono). Public functions: 30 s (adog_ARCH.md §4.4).
+    api.route(
+      "$default",
+      {
+        handler: "src/handlers/api.handler",
+        timeout: "30 seconds",
+        link: [sessions],
+        environment: {
+          STAGE: $app.stage,
+          SESSIONS_TABLE: sessions.name,
+          AUTH_EVENTS_TOPIC_ARN: authEventsTopicArn,
+          ...dbEnvironment,
+        },
+        permissions: [{ actions: ["sns:Publish"], resources: [authEventsTopicArn] }, ...dbPermissions],
+      },
+      { auth: { lambda: sessionAuthorizer.id } },
+    );
 
     // Events (adog_ARCH.md §4.2): one queue per consumer, DLQ after 5 attempts.
     // Consumers time out at 60 s; SQS hides a message for 6x that time.
@@ -107,6 +148,6 @@ export default $config({
       filter: { tipo: ["CorreoSolicitado"] },
     });
 
-    return { api: api.url, eventsQueue: events.url, eventsDlq: eventsDlq.url, sessionsTable: sessions.name, database: db ? "auth" : "none" };
+    return { api: api.url, authorizerArn: authorizerFn.arn, internalFn: internalFn.name, eventsQueue: events.url, eventsDlq: eventsDlq.url, sessionsTable: sessions.name, database: db ? "auth" : "none" };
   },
 });

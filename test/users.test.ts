@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { createApp } from "../src/app.js";
 import { type CrearUsuario, crearUsuario } from "../src/users.js";
-import { ADMIN_KEY, createTestApp, persona } from "./helpers.js";
+import { entornoConIdentidad } from "@adogtame/shared/testing";
+import { ADMIN, createTestApp, persona } from "./helpers.js";
 
 const json = async (res: Response) => (await res.json()) as Record<string, any>;
 
@@ -150,18 +151,26 @@ describe("users: delete and restore", () => {
 });
 
 describe("guards", () => {
-  test("administration routes require the admin key", async () => {
+  test("administration routes require an administrator session", async () => {
     const { call } = await createTestApp();
-    for (const headers of [{}, { "x-admin-key": "wrong" }] as Record<string, string>[]) {
-      const res = await call("GET", "/users", undefined, headers);
-      assert.equal(res.status, 403);
-      assert.equal((await json(res)).codigo, "PROHIBIDO");
-    }
+    const miembro = { ...ADMIN, rol: "MIEMBRO" as const };
+    const sinSesion = await call("GET", "/users", undefined, null);
+    assert.equal(sinSesion.status, 401);
+    assert.equal((await json(sinSesion)).codigo, "NO_AUTENTICADO");
+    const otroRol = await call("GET", "/users", undefined, miembro);
+    assert.equal(otroRol.status, 403);
+    assert.equal((await json(otroRol)).codigo, "SIN_PERMISO");
+  });
+
+  test("a role sent by the client is ignored: only the authorizer context counts", async () => {
+    const { call } = await createTestApp();
+    const res = await call("GET", "/users", undefined, null, { "x-rol": "ADMINISTRADOR", "x-admin-key": "x" });
+    assert.equal(res.status, 401);
   });
 
   test("without a database the service answers DEPENDENCIA_NO_DISPONIBLE", async () => {
-    const app = createApp({ adminKey: ADMIN_KEY });
-    const res = await app.request("/users", { headers: { "x-admin-key": ADMIN_KEY } });
+    const app = createApp({});
+    const res = await app.request("/users", {}, entornoConIdentidad(ADMIN));
     assert.equal(res.status, 503);
     assert.equal((await json(res)).codigo, "DEPENDENCIA_NO_DISPONIBLE");
     assert.equal((await app.request("/health")).status, 200);
