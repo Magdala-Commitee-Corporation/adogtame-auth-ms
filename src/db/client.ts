@@ -1,3 +1,4 @@
+import { dependenciaNoDisponible } from "@adogtame/shared";
 import { RDSDataClient } from "@aws-sdk/client-rds-data";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { drizzle } from "drizzle-orm/aws-data-api/pg";
@@ -46,3 +47,11 @@ export const dataApiConfigFromEnv = (): DataApiConfig | undefined => {
   if (!DB_RESOURCE_ARN || !DB_SECRET_ARN) return undefined;
   return { resourceArn: DB_RESOURCE_ARN, secretArn: DB_SECRET_ARN, database: DB_NAME ?? "auth" };
 };
+
+/** Stand-in for a stage without database: any use answers `DEPENDENCIA_NO_DISPONIBLE` (503). */
+export const dbNoDisponible = (): Db =>
+  new Proxy({} as Db, {
+    get() {
+      throw dependenciaNoDisponible();
+    },
+  });

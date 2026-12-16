@@ -16,7 +16,7 @@ export const crearAdministrador = async (db: Db, correo: string, nombre: string,
   const [existente] = await db.select().from(usuario).where(sql`lower(${usuario.correo}) = ${correo.toLowerCase()}`);
   if (existente) {
     const cuenta = await obtenerUsuario(db, existente.idUsuario);
-    if (cuenta.rol.codigo !== "ADMINISTRADOR") throw new ApiError(409, "CORREO_EN_USO", "El correo ya pertenece a una cuenta que no es administrador.");
+    if (cuenta.rol !== "ADMINISTRADOR") throw new ApiError(409, "CORREO_EN_USO", "El correo ya pertenece a una cuenta que no es administrador.");
     await db.update(usuario).set({ contrasenaHash: hash, correoConfirmado: true }).where(eq(usuario.idUsuario, existente.idUsuario));
     return { idUsuario: existente.idUsuario, creado: false };
   }

@@ -118,7 +118,7 @@ describe("me and logout (RF-34)", () => {
     assert.equal(res.status, 200);
     const body = await json(res);
     assert.equal(body.idUsuario, u.idUsuario);
-    assert.equal(body.rol.codigo, "MIEMBRO");
+    assert.equal(body.rol, "MIEMBRO");
     assert.equal(body.perfil.nombre, "Ana Pérez");
     assert.equal("contrasenaHash" in body, false);
     assert.equal((await call("GET", "/me", undefined, null)).status, 401);
@@ -264,22 +264,24 @@ describe("authorizer outputs", () => {
 });
 
 describe("internal Lambda", () => {
+  const contexto = async () => {
+    const t = await createTestApp();
+    return { ...t, ctx: { db: t.db, sessions: t.sessions, tokens: t.tokens, webBase: "https://web.test" } };
+  };
+
   test("validarSesion returns the identity of a live session and null otherwise", async () => {
-    const { store } = createMemorySessionStore();
+    const { ctx, sessions } = await contexto();
     const ident = { idUsuario: "00000000-0000-4000-8000-000000000001", rol: "MIEMBRO" as const, idPersona: "00000000-0000-4000-8000-000000000002", idRefugio: null };
-    const token = await crearSesion(store, ident);
-    const handler = crearInternal(store);
+    const token = await crearSesion(sessions, ident);
+    const handler = crearInternal(ctx);
     const base = { op: "validarSesion", caller: "dogs" as const, requestId: "r" };
     assert.deepEqual(await handler({ ...base, args: { token } }), { ok: true, data: { identidad: ident } });
     assert.deepEqual(await handler({ ...base, args: { token: "otro" } }), { ok: true, data: { identidad: null } });
   });
 
-  test("the other operations are stubs that fail as internal errors; unknown callers are refused", async () => {
-    const { store } = createMemorySessionStore();
-    const handler = crearInternal(store);
-    const r = await handler({ op: "existeCuentaConCorreo", args: { correo: "a@b.com" }, caller: "requests", requestId: "r" });
-    assert.deepEqual(r, { ok: false, error: { codigo: "ERROR_INTERNO", mensaje: "Ocurrió un error inesperado." } });
-    const x = await handler({ op: "validarSesion", args: { token: "t" }, caller: "web" as never, requestId: "r" });
+  test("unknown callers are refused", async () => {
+    const { ctx } = await contexto();
+    const x = await crearInternal(ctx)({ op: "validarSesion", args: { token: "t" }, caller: "web" as never, requestId: "r" });
     assert.equal((x as any).error.codigo, "SIN_PERMISO");
   });
 });

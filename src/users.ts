@@ -2,26 +2,38 @@
  * Accounts, roles and profiles (adog_MS.md §3). Functional style: each
  * function receives the database and controls its own transaction.
  */
-import { and, asc, eq, ilike, ne, or } from "drizzle-orm";
+import { and, asc, eq, ilike, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db/client.js";
 import { type CodigoRol, ROLES, persona, refugio, rol, usuario, usuarioRol } from "./db/schema.js";
-import { ApiError, esViolacionUnica as isUniqueViolation, noEncontrado, edadEnAnios, telefonoSchema as telefono } from "@adogtame/shared";
-import { enqueue } from "./lib/outbox.js";
+import {
+  ApiError,
+  conflicto,
+  esViolacionUnica as isUniqueViolation,
+  noEncontrado,
+  edadEnAnios,
+  sanitizarTexto,
+  telefonoSchema as telefono,
+} from "@adogtame/shared";
+import { enqueue, type Tx } from "./lib/outbox.js";
+import { parsearCampos } from "./lib/zod.js";
 import { type SessionStore, cerrarTodasLasSesiones } from "./sessions.js";
 
 // ---------- Validation (RNF-21) ----------
 
 const CODIGOS_ROL = ROLES.map((r) => r.codigo) as [CodigoRol, ...CodigoRol[]];
-const texto = (max: number) => z.string().trim().min(1).max(max);
-const opcional = (max: number) => z.string().trim().max(max).nullish();
+// RNF-21: every free text is sanitized (no HTML, no control characters) before validating its length.
+const texto = (max: number) => z.string().transform(sanitizarTexto).pipe(z.string().min(1).max(max));
+const vacioANull = (v: string | null | undefined) => (v === undefined ? undefined : v || null);
+/** Optional text: the web sends "" for an empty field, which is stored as NULL. */
+const opcional = (max: number) =>
+  z.string().transform(sanitizarTexto).pipe(z.string().max(max)).nullish().transform(vacioANull);
 
 const datosPersona = z.object({
   nombre: texto(120),
   telefono,
   fechaNacimiento: z.iso.date().refine((f) => edadEnAnios(f) >= 18, "Debe ser mayor de 18 años."),
   descripcion: opcional(500),
-  fotoPerfilUrl: opcional(255),
 });
 
 const datosRefugio = z.object({
@@ -29,32 +41,61 @@ const datosRefugio = z.object({
   ubicacion: texto(255),
   telefono,
   descripcion: opcional(500),
-  fotoPerfilUrl: opcional(255),
-  fechaCreacion: z.iso
-    .date()
-    .refine((f) => new Date(`${f}T00:00:00Z`) <= new Date(), "La fecha de creación no puede ser futura.")
+  fechaCreacion: z
+    .string()
+    .transform((v) => v || null)
+    .pipe(
+      z.iso
+        .date()
+        .refine((f) => new Date(`${f}T00:00:00Z`) <= new Date(), "La fecha de creación no puede ser futura.")
+        .nullable(),
+    )
     .nullish(),
   paginaWeb: z
     .string()
     .trim()
     .max(255)
-    .regex(/^https?:\/\//, "La página web debe iniciar con http o https.")
+    .transform((v) => v || null)
+    .pipe(z.string().regex(/^https?:\/\//, "La página web debe iniciar con http o https.").nullable())
     .nullish(),
 });
 
-export const crearUsuarioSchema = z
-  .object({
-    correo: z.string().trim().toLowerCase().pipe(z.email().max(120)),
-    rol: z.enum(CODIGOS_ROL),
-    persona: datosPersona.optional(),
-    refugio: datosRefugio.optional(),
-  })
-  .strict()
-  .refine((d) => (d.rol === "REFUGIO" ? d.refugio && !d.persona : d.persona && !d.refugio), {
-    message: "El perfil no corresponde al rol: REFUGIO lleva `refugio`; los demás roles llevan `persona`.",
-  });
+/** Shelter data as it arrives from `Requests` (internal, trusted): it may carry the photo key. */
+export const datosRefugioInterno = datosRefugio.extend({ fotoPerfilUrl: opcional(255) });
+export { datosPersona, datosRefugio };
 
-// Email, password and role are not editable here (RF-27).
+/**
+ * The web sends the profile fields at the top level (`{ nombre, telefono, ... }`); the first version of
+ * this API nested them (`{ persona: {...} }`). Both are accepted: flat fields are wrapped by account type.
+ */
+export const perfilAnidado = (cuerpo: unknown, tipo: "persona" | "refugio" | undefined, omitirClaves: string[] = []) => {
+  if (!cuerpo || typeof cuerpo !== "object" || Array.isArray(cuerpo)) return cuerpo;
+  const c = cuerpo as Record<string, unknown>;
+  if ("persona" in c || "refugio" in c || !tipo) return cuerpo;
+  const resto = Object.fromEntries(Object.entries(c).filter(([k]) => !omitirClaves.includes(k)));
+  const base = Object.fromEntries(Object.entries(c).filter(([k]) => omitirClaves.includes(k)));
+  return { ...base, [tipo]: resto };
+};
+
+export const crearUsuarioSchema = z.preprocess(
+  (c) => {
+    const rolDe = (c as { rol?: unknown } | null)?.rol;
+    return perfilAnidado(c, rolDe === "REFUGIO" ? "refugio" : rolDe ? "persona" : undefined, ["correo", "rol"]);
+  },
+  z
+    .object({
+      correo: z.string().trim().toLowerCase().pipe(z.email().max(120)),
+      rol: z.enum(CODIGOS_ROL),
+      persona: datosPersona.optional(),
+      refugio: datosRefugio.optional(),
+    })
+    .strict()
+    .refine((d) => (d.rol === "REFUGIO" ? d.refugio && !d.persona : d.persona && !d.refugio), {
+      message: "El perfil no corresponde al rol: REFUGIO lleva `refugio`; los demás roles llevan `persona`.",
+    }),
+);
+
+// Email, password and role are not editable here (RF-27, RN-04, RN-08): `strict` rejects them.
 export const editarUsuarioSchema = z
   .object({
     persona: datosPersona.partial().strict().optional(),
@@ -63,8 +104,14 @@ export const editarUsuarioSchema = z
   .strict()
   .refine((d) => !(d.persona && d.refugio), { message: "Envía solo `persona` o solo `refugio`." });
 
-export type CrearUsuario = z.infer<typeof crearUsuarioSchema>;
+export type CrearUsuario = z.output<typeof crearUsuarioSchema>;
 export type EditarUsuario = z.infer<typeof editarUsuarioSchema>;
+
+/** Validates an edit body (flat or nested) for an account of the given type; field errors come without the `persona.` prefix. */
+export const leerEdicion = (cuerpo: unknown, tipo: "persona" | "refugio" | undefined): EditarUsuario =>
+  parsearCampos(editarUsuarioSchema, perfilAnidado(cuerpo, tipo), ["persona", "refugio"]);
+
+export const leerCreacion = (cuerpo: unknown): CrearUsuario => parsearCampos(crearUsuarioSchema, cuerpo, ["persona", "refugio"]);
 
 // ---------- Queries ----------
 
@@ -80,7 +127,7 @@ const seleccion = {
     fechaEliminacion: usuario.fechaEliminacion,
     fechaRegistro: usuario.fechaRegistro,
   },
-  rol: { codigo: rol.codigo, nombre: rol.nombre, fechaAsignacion: usuarioRol.fechaAsignacion },
+  rol: { codigo: rol.codigo },
   persona,
   refugio,
 };
@@ -96,13 +143,19 @@ const consultaBase = (db: Db) =>
 
 type Fila = Awaited<ReturnType<ReturnType<typeof consultaBase>["execute"]>>[number];
 
+/** The photo column holds the storage key; the API calls it `fotoUrl` (the web builds the URL from the key). */
+const conFoto = <T extends { fotoPerfilUrl: string | null }>({ fotoPerfilUrl, ...resto }: T) => ({ ...resto, fotoUrl: fotoPerfilUrl });
+
+/** Account as the web reads it (`Usuario` / `UsuarioAdmin`): `rol` is the code, `nombre` and `telefono` are on top. */
 const aRespuesta = ({ usuario: u, rol: r, persona: p, refugio: f }: Fila) => ({
   ...u,
-  rol: r,
+  rol: r.codigo as CodigoRol,
+  nombre: p?.nombre ?? f?.nombreInstitucion ?? "",
+  telefono: (p ?? f)?.telefono ?? "",
   perfil: p
-    ? { tipo: "persona" as const, ...omitir(p, "idUsuario") }
+    ? { tipo: "persona" as const, ...conFoto(omitir(p, "idUsuario")) }
     : f
-      ? { tipo: "refugio" as const, ...omitir(f, "idUsuario") }
+      ? { tipo: "refugio" as const, ...conFoto(omitir(f, "idUsuario")) }
       : null,
 });
 
@@ -149,21 +202,53 @@ export const listarUsuarios = async (db: Db, filtro: FiltroUsuarios = {}) => {
 
 // ---------- Commands ----------
 
-const correoEnUso = () => new ApiError(409, "CORREO_EN_USO", "El correo ya pertenece a una cuenta.");
+export const correoEnUso = () =>
+  new ApiError(409, "CORREO_EN_USO", "El correo ya está registrado.", [{ campo: "correo", mensaje: "El correo ya está registrado." }]);
+
+/** Does any account (active or deleted) use this email? (RN-01, RN-07) */
+export const existeCorreo = async (db: Db | Tx, correo: string, excepto?: string): Promise<boolean> => {
+  const filas = await db
+    .select({ id: usuario.idUsuario })
+    .from(usuario)
+    .where(and(sql`lower(${usuario.correo}) = ${correo.toLowerCase()}`, excepto ? ne(usuario.idUsuario, excepto) : undefined))
+    .limit(1);
+  return filas.length > 0;
+};
+
+export interface NuevaCuenta {
+  idUsuario?: string;
+  correo: string;
+  rol: CodigoRol;
+  persona?: z.output<typeof datosPersona>;
+  refugio?: z.output<typeof datosRefugio> & { fotoPerfilUrl?: string | null };
+  contrasenaHash?: string | null;
+  correoConfirmado?: boolean;
+}
+
+/** Inserts user, role and profile inside the caller's transaction. */
+export const insertarCuenta = async (tx: Tx, c: NuevaCuenta) => {
+  const [creado] = await tx
+    .insert(usuario)
+    .values({
+      ...(c.idUsuario ? { idUsuario: c.idUsuario } : {}),
+      correo: c.correo,
+      contrasenaHash: c.contrasenaHash ?? null,
+      correoConfirmado: c.correoConfirmado ?? false,
+    })
+    .returning({ id: usuario.idUsuario });
+  await tx.insert(usuarioRol).values({ idUsuario: creado.id, idRol: ROL_POR_CODIGO[c.rol] });
+  const [p] = c.persona ? await tx.insert(persona).values({ ...c.persona, idUsuario: creado.id }).returning({ id: persona.idPersona }) : [];
+  const [f] = c.refugio ? await tx.insert(refugio).values({ ...c.refugio, idUsuario: creado.id }).returning({ id: refugio.idRefugio }) : [];
+  return { idUsuario: creado.id, idPersona: p?.id ?? null, idRefugio: f?.id ?? null };
+};
 
 /**
- * Creates the account, its role and its profile in one transaction (RF-26).
- * The account has no password yet; it is defined with the email link (RN-13).
+ * Creates the account, its role and its profile in one transaction, without password or email link.
+ * Low level (seed, tests); the administrator's route uses `crearUsuarioAdmin` (RF-26), which also sends the link.
  */
 export const crearUsuario = async (db: Db, datos: CrearUsuario): Promise<Usuario> => {
   try {
-    const idUsuario = await db.transaction(async (tx) => {
-      const [creado] = await tx.insert(usuario).values({ correo: datos.correo }).returning({ id: usuario.idUsuario });
-      await tx.insert(usuarioRol).values({ idUsuario: creado.id, idRol: ROL_POR_CODIGO[datos.rol] });
-      if (datos.persona) await tx.insert(persona).values({ ...datos.persona, idUsuario: creado.id });
-      if (datos.refugio) await tx.insert(refugio).values({ ...datos.refugio, idUsuario: creado.id });
-      return creado.id;
-    });
+    const { idUsuario } = await db.transaction((tx) => insertarCuenta(tx, datos));
     return obtenerUsuario(db, idUsuario);
   } catch (error) {
     if (isUniqueViolation(error)) throw correoEnUso();
@@ -192,12 +277,19 @@ export const editarUsuario = async (db: Db, idUsuario: string, cambios: EditarUs
  * the transaction so two simultaneous deletions cannot both pass.
  * Publishes `CuentaEliminada` through the outbox and closes the user's sessions.
  */
-export const eliminarUsuario = async (db: Db, idUsuario: string, sessions?: SessionStore): Promise<Usuario> => {
+export const eliminarUsuario = async (
+  db: Db,
+  idUsuario: string,
+  sessions?: SessionStore,
+  /** Administrator who asks for it (RN-11: nobody deletes their own account from the administration). */
+  actor?: string,
+): Promise<Usuario> => {
+  if (actor && actor === idUsuario) throw conflicto("No puedes eliminar tu propia cuenta.");
   const actual = await obtenerUsuario(db, idUsuario);
   if (actual.eliminado) throw noEncontrado();
 
   await db.transaction(async (tx) => {
-    if (actual.rol.codigo === "ADMINISTRADOR") {
+    if (actual.rol === "ADMINISTRADOR") {
       const otros = await tx
         .select({ id: usuario.idUsuario })
         .from(usuario)
