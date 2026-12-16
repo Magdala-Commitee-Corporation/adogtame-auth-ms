@@ -8,9 +8,10 @@
  * las pruebas un fake en memoria.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { type Identidad, type Rol, ROLES } from "@adogtame/shared";
+import { COOKIE_SESION, type Identidad, type Rol, ROLES } from "@adogtame/shared";
 
-export const COOKIE_SESION = "adog_sesion";
+// La cookie (SameSite=Strict) y su lectura viven en @adogtame/shared; se reexportan para el resto del servicio.
+export { COOKIE_SESION, cookieCerrada, cookieDeSesion, leerTokenDeCookies } from "@adogtame/shared";
 export const INACTIVIDAD_SEG = 30 * 60;
 export const ACTUALIZAR_CADA_SEG = 60;
 
@@ -104,21 +105,3 @@ export const actualizarRolDeSesiones = async (
   await Promise.all(claves.map((k) => store.actualizarRol(k, datos)));
   return claves.length;
 };
-
-// ---------- Cookie ----------
-
-/** Lee la cookie de sesión de un evento de API Gateway (payload 2.0: `cookies[]` o cabecera `cookie`). */
-export const leerTokenDeCookies = (evento: { cookies?: string[]; headers?: Record<string, string | undefined> }): string | undefined => {
-  const lista = evento.cookies?.length
-    ? evento.cookies
-    : (evento.headers?.cookie ?? evento.headers?.Cookie ?? "").split(";");
-  for (const parte of lista) {
-    const i = parte.indexOf("=");
-    if (i > 0 && parte.slice(0, i).trim() === COOKIE_SESION) return decodeURIComponent(parte.slice(i + 1).trim());
-  }
-  return undefined;
-};
-
-/** `Set-Cookie` de la sesión: HttpOnly; Secure; SameSite=Lax; Path=/. Sin `Max-Age` fijo: la inactividad la controla el servidor. */
-export const cookieDeSesion = (token: string) => `${COOKIE_SESION}=${token}; HttpOnly; Secure; SameSite=Lax; Path=/`;
-export const cookieCerrada = () => `${COOKIE_SESION}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;

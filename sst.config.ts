@@ -175,41 +175,37 @@ export default $config({
       { auth: { lambda: sessionAuthorizer.id } },
     );
 
-    // Events (adog_ARCH.md §4.2): one queue per consumer, DLQ after 5 attempts.
-    // Consumers time out at 60 s; SQS hides a message for 6x that time.
-
-    const eventsDlq = new sst.aws.Queue("EventsDlq");
-    const events = new sst.aws.Queue("Events", {
-      visibilityTimeout: "6 minutes",
-      dlq: { queue: eventsDlq.arn, retry: 5 },
-    });
+    // Events (adog_ARCH.md §4.2): the Lambda is subscribed directly to the SNS topics (no queue, no polling, zero
+    // idle cost). Lambda retries asynchronously twice and then sends the event to a DLQ (no consumer).
     // The consumer sends the emails (SES) and applies RescatistaAprobado (Aurora + sessions). In dev it logs the
     // links because SES is in sandbox (PLAN.md, Email).
     const emailSender = emailParam("sender");
     const emailIdentityArn = emailParam("identity-arn");
-    events.subscribe({
-      handler: "src/handlers/events.handler",
-      timeout: "60 seconds",
-      link: [sessions],
-      environment: {
-        STAGE: $app.stage,
-        SESSIONS_TABLE: sessions.name,
-        EMAIL_SENDER: emailSender ?? `no-reply@${base}`,
-        EMAIL_LOG_LINKS: $app.stage === "dev" ? "true" : "false",
-        ...dbEnvironment,
+    const { suscribirFuncionASns } = await import("@adogtame/shared/sst");
+    const events = suscribirFuncionASns({
+      nombre: "Events",
+      funcion: {
+        handler: "src/handlers/events.handler",
+        timeout: "60 seconds",
+        link: [sessions],
+        environment: {
+          STAGE: $app.stage,
+          SESSIONS_TABLE: sessions.name,
+          EMAIL_SENDER: emailSender ?? `no-reply@${base}`,
+          EMAIL_LOG_LINKS: $app.stage === "dev" ? "true" : "false",
+          ...dbEnvironment,
+        },
+        permissions: [
+          ...dbPermissions,
+          ...(emailIdentityArn ? [{ actions: ["ses:SendEmail"], resources: [emailIdentityArn] }] : []),
+        ],
       },
-      permissions: [
-        ...dbPermissions,
-        ...(emailIdentityArn ? [{ actions: ["ses:SendEmail"], resources: [emailIdentityArn] }] : []),
+      suscripciones: [
+        { nombre: "Requests", topicArn: topicArn("requests"), tipos: ["RescatistaAprobado"] },
+        { nombre: "Auth", topicArn: topicArn("auth"), tipos: ["CorreoSolicitado"] },
       ],
     });
-    sst.aws.SnsTopic.get("RequestsEvents", topicArn("requests")).subscribeQueue("RequestsEventsToQueue", events, {
-      filter: { tipo: ["RescatistaAprobado"] },
-    });
-    sst.aws.SnsTopic.get("AuthEvents", topicArn("auth")).subscribeQueue("AuthEventsToQueue", events, {
-      filter: { tipo: ["CorreoSolicitado"] },
-    });
 
-    return { api: api.url, authorizerArn: authorizerFn.arn, internalFn: internalFn.name, eventsQueue: events.url, eventsDlq: eventsDlq.url, sessionsTable: sessions.name, database: db ? "auth" : "none" };
+    return { api: api.url, authorizerArn: authorizerFn.arn, internalFn: internalFn.name, eventsFunction: events.funcion.name, eventsDlq: events.dlq.url, sessionsTable: sessions.name, database: db ? "auth" : "none" };
   },
 });
