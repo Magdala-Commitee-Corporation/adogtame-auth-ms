@@ -11,7 +11,7 @@ export default $config({
       protect: input?.stage === "prod",
       home: "aws",
       providers: {
-        aws: { profile: "bier-personal", region: "us-east-1" },
+        aws: { profile: process.env.CI ? undefined : "bier-personal", region: "us-east-1" },
       },
     };
   },
