@@ -6,23 +6,15 @@ import { and, asc, eq, ilike, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "./db/client.js";
 import { type CodigoRol, ROLES, persona, refugio, rol, usuario, usuarioRol } from "./db/schema.js";
-import { ApiError, isUniqueViolation, noEncontrado } from "./lib/errors.js";
+import { ApiError, esViolacionUnica as isUniqueViolation, noEncontrado, edadEnAnios, telefonoSchema as telefono } from "@adogtame/shared";
 import { enqueue } from "./lib/outbox.js";
+import { type SessionStore, cerrarTodasLasSesiones } from "./sessions.js";
 
 // ---------- Validation (RNF-21) ----------
 
 const CODIGOS_ROL = ROLES.map((r) => r.codigo) as [CodigoRol, ...CodigoRol[]];
-const telefono = z.string().regex(/^09\d{8}$/, "El teléfono debe tener 10 dígitos e iniciar con 09.");
 const texto = (max: number) => z.string().trim().min(1).max(max);
 const opcional = (max: number) => z.string().trim().max(max).nullish();
-
-const edadEnAnios = (fecha: string, hoy = new Date()) => {
-  const nacimiento = new Date(`${fecha}T00:00:00Z`);
-  let edad = hoy.getUTCFullYear() - nacimiento.getUTCFullYear();
-  const mes = hoy.getUTCMonth() - nacimiento.getUTCMonth();
-  if (mes < 0 || (mes === 0 && hoy.getUTCDate() < nacimiento.getUTCDate())) edad--;
-  return edad;
-};
 
 const datosPersona = z.object({
   nombre: texto(120),
@@ -198,9 +190,9 @@ export const editarUsuario = async (db: Db, idUsuario: string, cambios: EditarUs
  * Logical deletion (RF-28, RNF-10). Never leaves the system without an
  * active administrator (RN-11): the active administrators are locked inside
  * the transaction so two simultaneous deletions cannot both pass.
- * Publishes `CuentaEliminada` through the outbox.
+ * Publishes `CuentaEliminada` through the outbox and closes the user's sessions.
  */
-export const eliminarUsuario = async (db: Db, idUsuario: string): Promise<Usuario> => {
+export const eliminarUsuario = async (db: Db, idUsuario: string, sessions?: SessionStore): Promise<Usuario> => {
   const actual = await obtenerUsuario(db, idUsuario);
   if (actual.eliminado) throw noEncontrado();
 
@@ -223,6 +215,12 @@ export const eliminarUsuario = async (db: Db, idUsuario: string): Promise<Usuari
       .where(and(eq(usuario.idUsuario, idUsuario), eq(usuario.eliminado, false)));
     await enqueue(tx, "CuentaEliminada", { idUsuario, fechaCambio: fecha.toISOString() });
   });
+  // Cierra sus sesiones (flujo F6). Si DynamoDB fallara, la cuenta ya está eliminada y las sesiones vencen a los 30 min.
+  if (sessions) {
+    await cerrarTodasLasSesiones(sessions, idUsuario).catch((error) =>
+      console.error(JSON.stringify({ servicio: "auth", mensaje: "no se cerraron las sesiones", error: String(error) })),
+    );
+  }
   return obtenerUsuario(db, idUsuario);
 };
 

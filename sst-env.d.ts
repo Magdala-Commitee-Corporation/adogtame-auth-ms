@@ -14,6 +14,10 @@ declare module "sst" {
       "arn": string
       "type": "sst.aws.SnsTopic"
     }
+    "Authorizer": {
+      "name": string
+      "type": "sst.aws.Function"
+    }
     "Events": {
       "type": "sst.aws.Queue"
       "url": string
@@ -22,9 +26,17 @@ declare module "sst" {
       "type": "sst.aws.Queue"
       "url": string
     }
+    "Internal": {
+      "name": string
+      "type": "sst.aws.Function"
+    }
     "RequestsEvents": {
       "arn": string
       "type": "sst.aws.SnsTopic"
+    }
+    "Sessions": {
+      "name": string
+      "type": "sst.aws.Dynamo"
     }
   }
 }
