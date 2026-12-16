@@ -11,12 +11,12 @@ import {
   conflicto,
   esViolacionUnica as isUniqueViolation,
   noEncontrado,
+  parsearCampos,
   edadEnAnios,
   sanitizarTexto,
   telefonoSchema as telefono,
 } from "@adogtame/shared";
 import { enqueue, type Tx } from "./lib/outbox.js";
-import { parsearCampos } from "./lib/zod.js";
 import { type SessionStore, cerrarTodasLasSesiones } from "./sessions.js";
 
 // ---------- Validation (RNF-21) ----------

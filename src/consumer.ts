@@ -1,12 +1,12 @@
 /**
- * Consumer of the Events queue (adog_MS.md §3.5, §7):
+ * Consumer of the events (SNS -> Lambda directly, no queue) (adog_MS.md §3.5, §7):
  * - `CorreoSolicitado`: sends the email with the shared SES adapter (in dev it also logs the link).
  * - `RescatistaAprobado`: MIEMBRO -> RESCATISTA and live sessions (flow F3).
  *
  * Idempotency by `idEvento` lives in DynamoDB (not Aurora): sending an email must not wake the database.
  * Both handlers are also safe to repeat by themselves.
  */
-import { crearConsumidorSqs, type Idempotencia } from "@adogtame/shared/events";
+import { crearConsumidorEventos, type Idempotencia } from "@adogtame/shared/events";
 import type { ServicioCorreo } from "@adogtame/shared/email";
 import type { Db } from "./db/client.js";
 import { aplicarRescatistaAprobado } from "./roles.js";
@@ -20,7 +20,7 @@ export interface DepsConsumidor {
 }
 
 export const crearConsumidor = ({ db, sessions, correo, eventos }: DepsConsumidor) =>
-  crearConsumidorSqs({
+  crearConsumidorEventos({
     servicio: "auth",
     idempotencia: eventos,
     manejadores: {

@@ -128,7 +128,7 @@ describe("public lists and profile (RF-03, RF-04)", () => {
   test("phone and email only with a session (RN-15); dogs come from Dogs; Dogs down gives an empty list", async () => {
     const t = await createTestApp();
     const r = await crear(t, "resc@example.com", "RESCATISTA");
-    t.dogs.perros.set(r.idUsuario, [{ idPerro: "p1", nombre: "Toby", estado: "disponible", fotoPrincipal: null, fechaPublicacion: "2026-01-01T00:00:00.000Z" }]);
+    t.dogs.perros.set(r.idUsuario, [{ idPerro: "p1", nombre: "Toby", fechaNacimiento: "2024-01-01", tamano: "mediano", sexo: "macho", estado: "disponible", fotoPrincipal: null, fechaPublicacion: "2026-01-01T00:00:00.000Z" }]);
 
     const visitante = await json(await t.call("GET", `/users/${r.idUsuario}`, undefined, null));
     assert.equal("telefono" in visitante, false);

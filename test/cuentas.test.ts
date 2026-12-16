@@ -19,7 +19,7 @@ const registro = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 const tokenDeCookie = (res: Response) => /adog_sesion=([^;]*)/.exec(res.headers.get("set-cookie") ?? "")?.[1] ?? "";
-const conCookie = (token: string) => ({ cookie: `adog_sesion=${token}` });
+const conCookie = (token: string) => ({ cookie: `adog_sesion=${token}`, origin: "https://dev.adogtame.vieerr.xyz" });
 const identidadDe = (u: Record<string, any>): Identidad => ({
   idUsuario: u.idUsuario,
   rol: u.rol,

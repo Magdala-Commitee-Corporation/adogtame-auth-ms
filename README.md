@@ -63,7 +63,7 @@ POST /api/auth/register
 
 POST /api/auth/email/confirm   { "token": "<del enlace>" }   → 204
 POST /api/auth/login           { "correo": "ana@example.com", "contrasena": "Clave-Segura-1" }
-→ 200 { "idUsuario": "…", "rol": "MIEMBRO" }   Set-Cookie: adog_sesion=…; HttpOnly; Secure; SameSite=Lax; Path=/
+→ 200 { "idUsuario": "…", "rol": "MIEMBRO" }   Set-Cookie: adog_sesion=…; HttpOnly; Secure; SameSite=Strict; Path=/
 
 GET /api/auth/me
 → 200 { "idUsuario": "…", "correo": "ana@example.com", "correoConfirmado": true, "rol": "MIEMBRO", "nombre": "Ana Pérez",
@@ -83,20 +83,21 @@ DELETE /api/auth/users/<mi id>
 
 **Contraseñas** (RNF-03, RN-54): mínimo 8 y máximo 128 caracteres, con letras y números (la misma regla que `errorContrasena` de la web). Se guardan con scrypt y sal.
 
-**Enlaces de correo** (RNF-06): elementos `TOKEN#sha256(token)` en la tabla `Sessions`, de un solo uso (`DeleteItem` condicional con tipo y vigencia), 24 h para confirmar el registro y 10 min para el resto; emitir uno invalida el anterior del mismo tipo (índice `PorUsuario`). El correo sale por el evento `CorreoSolicitado`, guardado en el *outbox* en la misma transacción que la cuenta; el consumidor de la cola `Events` lo envía con el adaptador de SES. Los enlaces apuntan a `WEB_BASE_URL` (`https://dev.adogtame.vieerr.xyz` en `dev`) y en `dev` el consumidor también los escribe en el registro (`EMAIL_LOG_LINKS=true`, el SES está en *sandbox*). Los eventos ya procesados se marcan en DynamoDB (`EVENT#id`, 7 días): enviar un correo no despierta Aurora.
+**Enlaces de correo** (RNF-06): elementos `TOKEN#sha256(token)` en la tabla `Sessions`, de un solo uso (`DeleteItem` condicional con tipo y vigencia), 24 h para confirmar el registro y 10 min para el resto; emitir uno invalida el anterior del mismo tipo (índice `PorUsuario`). El correo sale por el evento `CorreoSolicitado`, guardado en el *outbox* en la misma transacción que la cuenta; el consumidor de la función `Events` lo envía con el adaptador de SES. Los enlaces apuntan a `WEB_BASE_URL` (`https://dev.adogtame.vieerr.xyz` en `dev`) y en `dev` el consumidor también los escribe en el registro (`EMAIL_LOG_LINKS=true`, el SES está en *sandbox*). Los eventos ya procesados se marcan en DynamoDB (`EVENT#id`, 7 días): enviar un correo no despierta Aurora.
 
 **Dependencias.** El registro, la creación de usuarios por un administrador y el cambio de correo preguntan a `Requests` (`existeSolicitudRefugioPendiente`). Si `Requests` no está desplegado (sin `INTERNAL_FN_REQUESTS`), no responde o falla, esas rutas responden **503 `DEPENDENCIA_NO_DISPONIBLE`** y no crean nada. El perfil público pide los perros a `Dogs`; si falla, devuelve `perros: []`.
 
 ## Sesiones y autorizador (ADO-18)
 
-- **Sesión:** *cookie* `adog_sesion` (32 bytes aleatorios en base64url; `HttpOnly; Secure; SameSite=Lax; Path=/`). En la tabla `Sessions` solo se guarda `SESSION#sha256(token)` con el rol y los perfiles. Caduca a los 30 minutos sin actividad: `expiraEn` (TTL) se vuelve a comprobar en cada lectura y la última actividad se actualiza como máximo una vez por minuto. El índice `PorUsuario` permite cerrar todas las sesiones de un usuario (`cerrarTodasLasSesiones`) o cambiar su rol sin que vuelva a iniciar sesión (`actualizarRolDeSesiones`). La lógica está en `src/sessions.ts`.
+- **CSRF:** `crearApp` aplica `verificarOrigen`: en `POST`/`PUT`/`PATCH`/`DELETE` el `Origin` debe ser `https://dev.adogtame.vieerr.xyz`, `https://adogtame.vieerr.xyz` o `http://localhost:5173`; sin `Origin` pasa solo si la petición no trae la cookie de sesión. Con `SameSite=Strict` el primer clic desde un enlace de correo abre la web sin cookie (los flujos de correo van con *token*).
+- **Sesión:** *cookie* `adog_sesion` (32 bytes aleatorios en base64url; `HttpOnly; Secure; SameSite=Strict; Path=/`). En la tabla `Sessions` solo se guarda `SESSION#sha256(token)` con el rol y los perfiles. Caduca a los 30 minutos sin actividad: `expiraEn` (TTL) se vuelve a comprobar en cada lectura y la última actividad se actualiza como máximo una vez por minuto. El índice `PorUsuario` permite cerrar todas las sesiones de un usuario (`cerrarTodasLasSesiones`) o cambiar su rol sin que vuelva a iniciar sesión (`actualizarRolDeSesiones`). La lógica está en `src/sessions.ts`.
 - **Autorizador** (`src/handlers/authorizer.ts`): Lambda de API Gateway HTTP (payload 2.0, respuesta simple, sin caché, sin fuente de identidad). Siempre autoriza y entrega `{ idUsuario, rol, idPersona, idRefugio }`, con cadenas vacías para un visitante o una sesión inválida. Solo lee DynamoDB, nunca despierta Aurora. Su ARN está en SSM `/adogtame/<stage>/auth/authorizer-arn`; los demás servicios lo conectan como se explica en el README de `@adogtame/shared`.
 - **Lambda `Internal`** (`src/handlers/internal.ts`): operaciones internas para otros servicios, con los contratos de `@adogtame/shared/contracts`. Su nombre y ARN están en SSM `/adogtame/<stage>/auth/internal-fn` y `internal-fn-arn`.
   - `validarSesion`: identidad de un token (solo lee DynamoDB).
   - `obtenerPublicadores { ids, conContacto }` y `obtenerContactoSolicitante { ids }`: datos en lote (nombre, foto, tipo de cuenta, verificación, contacto); incluyen las cuentas eliminadas con `eliminado: true`; los ids desconocidos no aparecen.
   - `existeCuentaConCorreo { correo }`: cuenta activa o eliminada.
   - `crearCuentaRefugio { idSolicitud, correo, refugio }` (flujo F2): en su propia transacción crea la cuenta (correo confirmado, sin contraseña, rol REFUGIO), el perfil, el registro `cuenta_por_solicitud` (clave de idempotencia) y dos eventos `CorreoSolicitado`: el aviso `verificacionAprobada` (la plantilla compartida no lleva enlace) y `definirContrasena` con el enlace de 10 min. Repetir la llamada devuelve la misma cuenta con `creada: false` y no envía nada. 409 `CONFLICTO` si el correo ya es de una cuenta; no consulta a `Requests`. Tras la operación publica los eventos pendientes.
-- **Consumidor de eventos** (`src/consumer.ts`, cola `Events`): `CorreoSolicitado` envía el correo; `RescatistaAprobado` cambia MIEMBRO a RESCATISTA (solo desde MIEMBRO; otros roles no se tocan) y actualiza las sesiones vivas con `actualizarRolDeSesiones`, de modo que rige sin volver a iniciar sesión.
+- **Consumidor de eventos** (`src/consumer.ts`, función `Events`): `CorreoSolicitado` envía el correo; `RescatistaAprobado` cambia MIEMBRO a RESCATISTA (solo desde MIEMBRO; otros roles no se tocan) y actualiza las sesiones vivas con `actualizarRolDeSesiones`, de modo que rige sin volver a iniciar sesión.
 
 ## Primer administrador
 
@@ -142,3 +143,4 @@ Una cola SQS (`Events`) suscrita a los temas de `adogtame-infra` con filtro por 
 - **Despliegue a `dev`:** al unir a `dev`, el CI espera las pruebas y ejecuta `npx sst deploy --stage dev` con el rol de GitHub OIDC `adogtame-github-deploy-dev` (variable de repositorio `AWS_DEPLOY_ROLE_ARN`). Hay un solo despliegue a la vez por repositorio (`concurrency`).
 - **Migraciones:** después del despliegue corre `npx tsx scripts/db.ts migrate dev` contra Aurora.
 - **Producción:** el trabajo `deploy-prod` (rama `main`) está **desactivado**: solo corre si la variable `DEPLOY_PROD` vale `true` y existe `AWS_DEPLOY_ROLE_ARN_PROD`.
+La función `Events` está suscrita **directamente** a los temas SNS de `adogtame-infra`, con filtro por tipo de evento (`suscribirFuncionASns` de `@adogtame/shared/sst`): sin colas intermedias, sin sondeo y sin costo en reposo. Lambda reintenta la invocación 2 veces y, agotados los intentos, deja el evento en la cola de fallos `EventsDlq` (sin consumidor). El consumidor (`src/handlers/events.ts`) tiene un límite de 60 s. Detalle de los eventos en `adog_MS.md` §7.

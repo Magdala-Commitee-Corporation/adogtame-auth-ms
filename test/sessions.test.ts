@@ -39,7 +39,7 @@ const cuenta = async (db: Db, correo: string, extra: { confirmado?: boolean; cla
 
 const cookieDe = (res: Response) => res.headers.get("set-cookie") ?? "";
 const tokenDe = (res: Response) => /adog_sesion=([^;]*)/.exec(cookieDe(res))?.[1] ?? "";
-const conCookie = (token: string) => ({ cookie: `${COOKIE_SESION}=${token}` });
+const conCookie = (token: string) => ({ cookie: `${COOKIE_SESION}=${token}`, origin: "https://dev.adogtame.vieerr.xyz" });
 
 describe("login (RF-07)", () => {
   test("valid credentials open a session and set the cookie with the right flags", async () => {
@@ -49,7 +49,7 @@ describe("login (RF-07)", () => {
     assert.equal(res.status, 200);
     assert.deepEqual(await json(res), { idUsuario: u.idUsuario, rol: "MIEMBRO" });
     const cookie = cookieDe(res);
-    for (const flag of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"]) assert.ok(cookie.includes(flag), flag);
+    for (const flag of ["HttpOnly", "Secure", "SameSite=Strict", "Path=/"]) assert.ok(cookie.includes(flag), flag);
     const token = tokenDe(res);
     assert.ok(token.length >= 43);
     // Only the hash is stored.
@@ -122,6 +122,15 @@ describe("me and logout (RF-34)", () => {
     assert.equal(body.perfil.nombre, "Ana Pérez");
     assert.equal("contrasenaHash" in body, false);
     assert.equal((await call("GET", "/me", undefined, null)).status, 401);
+  });
+
+  test("CSRF: un POST con la cookie de sesión y sin Origin (o con otro) se rechaza; sin cookie pasa", async () => {
+    const { call, identidad, token } = await abrir();
+    const sinOrigen = await call("POST", "/logout", {}, identidad, { cookie: `${COOKIE_SESION}=${token}` });
+    assert.equal(sinOrigen.status, 403);
+    const ajeno = await call("POST", "/logout", {}, identidad, { cookie: `${COOKIE_SESION}=${token}`, origin: "https://malo.example.com" });
+    assert.equal(ajeno.status, 403);
+    assert.equal((await call("POST", "/logout", {}, identidad, conCookie(token))).status, 204);
   });
 
   test("POST /logout closes the current session and clears the cookie", async () => {
