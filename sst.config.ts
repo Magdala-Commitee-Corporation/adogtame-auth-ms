@@ -183,6 +183,8 @@ export default $config({
     const emailIdentityArn = emailParam("identity-arn");
     const { suscribirFuncionASns } = await import("@adogtame/shared/sst");
     const events = suscribirFuncionASns({
+      sst,
+      aws,
       nombre: "Events",
       funcion: {
         handler: "src/handlers/events.handler",
