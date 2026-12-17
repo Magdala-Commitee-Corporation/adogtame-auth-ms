@@ -46,9 +46,12 @@ const clienteDe = <S extends Servicio>(servicio: S) =>
     funcion: () => servicio,
     invocar: (_, carga, signal) => enviar(servicio, "/_local/interno", carga, signal) as Promise<RespuestaInterna>,
   });
+/** Correos enviados, para que `poblar:local` (adogtame-web) active sus cuentas sin copiar enlaces de la consola. */
+const correos: EventoSalida[] = [];
 /** Hace de SNS: muestra cada evento y lo entrega a los demás servicios. Los correos solo se muestran. */
 const publicar = async (evento: EventoSalida) => {
   console.log("EVENTO", JSON.stringify(evento));
+  if (evento.tipo === "CorreoSolicitado") correos.push(evento);
   if (!CONECTADO || evento.tipo === "CorreoSolicitado") return;
   for (const s of SERVICIOS.filter((x) => x !== "auth"))
     await enviar(s, "/_local/eventos", evento).catch((e) => console.log(`AVISO ${evento.tipo} no llegó a ${s}: ${e.message}`));
@@ -132,6 +135,7 @@ createServer(async (req, res) => {
     }
     // Lo que en AWS son las funciones `Internal` y `Events`.
     if (CONECTADO && ruta === "/_local/interno") return responder(200, await interno(cuerpo.toString()));
+    if (CONECTADO && ruta === "/_local/correos") return responder(200, correos);
     if (CONECTADO && ruta === "/_local/eventos") return responder(200, await recibir(cuerpo.toString()));
     const conCuerpo = req.method !== "GET" && req.method !== "HEAD" && cuerpo.length > 0;
     const peticion = new Request(`http://localhost:${PUERTO}${ruta}`, { method: req.method, headers, body: conCuerpo ? cuerpo : undefined });
