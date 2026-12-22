@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { Identidad } from "@adogtame/shared";
 import { entornoConIdentidad as entornoIdentidad } from "@adogtame/shared/testing";
+import { eq } from "drizzle-orm";
+import { type AppDeps, createApp } from "../src/app.js";
 import { usuario } from "../src/db/schema.js";
+import { errorDeContrasena, hashPassword, verifyPassword } from "../src/lib/password.js";
 import { resolverSesion } from "../src/sessions.js";
 import { VIGENCIA_ENLACE_SEG, consumirEnlace, emitirEnlace } from "../src/tokens.js";
 import { ADMIN, createTestApp, persona } from "./helpers.js";
@@ -380,5 +383,132 @@ describe("delete the own account (RF-11, flow F6)", () => {
     assert.equal(res.status, 403);
     assert.equal((await json(res)).codigo, "SIN_PERMISO");
     assert.equal((await t.call("DELETE", "/me", undefined, null)).status, 401);
+  });
+});
+
+/** Petición directa a una app armada con solo algunas dependencias. */
+const pedir = (deps: AppDeps, metodo: string, ruta: string, cuerpo?: string, identidad: Identidad | null = null) =>
+  createApp(deps).request(ruta, { method: metodo, headers: { "content-type": "application/json" }, body: cuerpo }, entornoIdentidad(identidad));
+
+/** Registra una cuenta y devuelve la identidad que entregaría el autorizador. */
+const registrarCuenta = async (t: T): Promise<Identidad> => {
+  assert.equal((await t.call("POST", "/register", registro(), null)).status, 201);
+  const [cuenta] = await t.db.select().from(usuario).where(eq(usuario.correo, registro().correo));
+  return { idUsuario: cuenta.idUsuario, rol: "MIEMBRO", idPersona: cuenta.idUsuario, idRefugio: null };
+};
+
+describe("dependencias ausentes", () => {
+  test("health informa que no hay base ni stage", async () => {
+    const res = await pedir({}, "GET", "/health");
+    assert.deepEqual(await res.json(), { service: "auth", stage: "unknown", status: "ok", database: "none" });
+  });
+
+  test("sin sesiones o sin enlaces las rutas que los usan responden 503", async () => {
+    const t = await createTestApp();
+    const credenciales = JSON.stringify({ correo: registro().correo, contrasena: CLAVE });
+    assert.equal((await pedir({ db: t.db }, "POST", "/login", credenciales)).status, 503);
+    assert.equal((await pedir({ db: t.db }, "POST", "/register", JSON.stringify(registro()))).status, 503);
+    assert.equal((await pedir({ db: t.db, sessions: t.sessions }, "POST", "/register", JSON.stringify(registro()))).status, 503);
+  });
+
+  test("sin Requests no se puede comprobar el correo", async () => {
+    const t = await createTestApp();
+    const res = await pedir({ db: t.db, sessions: t.sessions, tokens: t.tokens }, "POST", "/register", JSON.stringify(registro()));
+    assert.equal(res.status, 503);
+  });
+
+  test("sin webBase los enlaces apuntan a producción", async () => {
+    const t = await createTestApp();
+    await registrarCuenta(t);
+    const enviados: any[] = [];
+    const deps: AppDeps = { db: t.db, sessions: t.sessions, tokens: t.tokens, publish: async (e) => void enviados.push(e) };
+    assert.equal((await pedir(deps, "POST", "/email/resend", JSON.stringify({ correo: registro().correo }))).status, 204);
+    assert.match(enviados.at(-1).datos.datos.enlace, /^https:\/\/adogtame\.vieerr\.xyz\//);
+  });
+
+  test("sin almacenamiento no se puede subir la foto", async () => {
+    const t = await createTestApp();
+    const identidad = await registrarCuenta(t);
+    assert.equal((await pedir({ db: t.db }, "POST", "/me/photo", "x", identidad)).status, 503);
+  });
+});
+
+describe("cuerpos mal formados", () => {
+  test("un JSON inválido es VALIDACION, también en el cuerpo opcional de logout", async () => {
+    const t = await createTestApp();
+    const identidad = await registrarCuenta(t);
+    const deps: AppDeps = { db: t.db, sessions: t.sessions, tokens: t.tokens };
+    assert.equal((await pedir(deps, "POST", "/register", "{no es json")).status, 400);
+    assert.equal((await pedir(deps, "POST", "/logout", "{no es json", identidad)).status, 400);
+    assert.equal((await pedir(deps, "POST", "/logout", "   ", identidad)).status, 204);
+  });
+
+  test("la foto admite multipart y exige el archivo", async () => {
+    const t = await createTestApp();
+    const identidad = await registrarCuenta(t);
+    const subir = (form: FormData) => t.app.request("/me/photo", { method: "POST", body: form }, entornoIdentidad(identidad));
+    const con = new FormData();
+    con.append("file", new File([new Uint8Array([1, 2, 3])], "foto.png"));
+    assert.equal((await subir(con)).status, 200);
+    const sin = new FormData();
+    sin.append("otro", "x");
+    assert.equal((await subir(sin)).status, 400);
+  });
+});
+
+describe("cuentas y enlaces que ya no sirven", () => {
+  test("reenviar la confirmación no hace nada si la cuenta no existe o ya está confirmada", async () => {
+    const t = await createTestApp();
+    await registrarCuenta(t);
+    assert.equal((await t.call("POST", "/email/confirm", { token: t.enlaceDe("confirmarCorreo") }, null)).status, 204);
+    const antes = t.published.length;
+    for (const correo of [registro().correo, "nadie@example.com"]) {
+      assert.equal((await t.call("POST", "/email/resend", { correo }, null)).status, 204);
+    }
+    assert.equal(t.published.length, antes);
+  });
+
+  test("a una cuenta sin contraseña se le reenvía el enlace para definirla", async () => {
+    const t = await createTestApp();
+    await registrarCuenta(t);
+    await t.db.update(usuario).set({ contrasenaHash: null });
+    assert.equal((await t.call("POST", "/email/resend", { correo: registro().correo }, null)).status, 204);
+    assert.ok(t.enlaceDe("definirContrasena", registro().correo));
+  });
+
+  test("los enlaces de una cuenta eliminada no sirven", async () => {
+    const t = await createTestApp();
+    const identidad = await registrarCuenta(t);
+    const nuevo = "ana.nueva@example.com";
+    assert.equal((await t.call("POST", "/me/email", { contrasenaActual: CLAVE, correoNuevo: nuevo }, identidad)).status, 204);
+    assert.equal((await t.call("POST", "/password/forgot", { correo: registro().correo }, null)).status, 204);
+    await t.db.update(usuario).set({ eliminado: true });
+
+    const reset = { token: t.enlaceDe("restablecerContrasena"), contrasena: CLAVE };
+    assert.equal((await t.call("POST", "/password/reset", reset, null)).status, 409);
+    assert.equal((await t.call("POST", "/me/email/confirm", { token: t.enlaceDe("confirmarCambioCorreo") }, null)).status, 409);
+    assert.equal((await t.call("GET", "/me", undefined, identidad)).status, 401);
+  });
+
+  test("cambiar el correo exige la contraseña actual y un correo distinto", async () => {
+    const t = await createTestApp();
+    const identidad = await registrarCuenta(t);
+    const cambiar = (contrasenaActual: string, correoNuevo: string) => t.call("POST", "/me/email", { contrasenaActual, correoNuevo }, identidad);
+    assert.equal((await cambiar(CLAVE, registro().correo)).status, 400);
+    assert.equal((await cambiar("Otra-Clave-123", "otra@example.com")).status, 400);
+    await t.db.update(usuario).set({ contrasenaHash: null });
+    assert.equal((await cambiar(CLAVE, "otra@example.com")).status, 400);
+    assert.equal((await t.call("GET", "/me", undefined, { ...ADMIN, idUsuario: crypto.randomUUID() })).status, 401);
+  });
+});
+
+describe("contraseñas", () => {
+  test("un hash guardado mal formado nunca valida", async () => {
+    const [, sal] = (await hashPassword(CLAVE)).split("$");
+    for (const guardado of ["", "md5$a$b", "scrypt$", `scrypt$${sal}`]) assert.equal(await verifyPassword(CLAVE, guardado), false);
+  });
+
+  test("tiene un máximo de caracteres", () => {
+    assert.match(errorDeContrasena(`a1${"x".repeat(127)}`)!, /no puede superar/);
   });
 });
