@@ -1,4 +1,4 @@
-import { type Identidad } from "@adogtame/shared";
+import type { Identidad } from "@adogtame/shared";
 import { entornoConIdentidad } from "@adogtame/shared/testing";
 import { PGlite } from "@electric-sql/pglite";
 import { drizzle } from "drizzle-orm/pglite";

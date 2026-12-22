@@ -107,7 +107,7 @@ export const createApp = (deps: AppDeps) => {
     }
   });
 
-  const conSesiones = createMiddleware<Env>(async (c, next) => {
+  const conSesiones = createMiddleware<Env>(async (_c, next) => {
     if (!deps.sessions) throw dependenciaNoDisponible();
     await next();
   });
@@ -239,7 +239,7 @@ export const createApp = (deps: AppDeps) => {
     const tipo = c.req.header("content-type") ?? "";
     let bytes: Uint8Array;
     if (tipo.startsWith("multipart/form-data")) {
-      const archivo = (await c.req.parseBody())["file"];
+      const archivo = (await c.req.parseBody()).file;
       if (!(archivo instanceof File)) throw validacion("Adjunta una imagen.", [{ campo: "file", mensaje: "Adjunta una imagen." }]);
       bytes = new Uint8Array(await archivo.arrayBuffer());
     } else {

@@ -8,7 +8,7 @@
  * las pruebas un fake en memoria.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { COOKIE_SESION, type Identidad, type Rol, ROLES } from "@adogtame/shared";
+import { type Identidad, type Rol, ROLES } from "@adogtame/shared";
 
 // La cookie (SameSite=Strict) y su lectura viven en @adogtame/shared; se reexportan para el resto del servicio.
 export { COOKIE_SESION, cookieCerrada, cookieDeSesion, leerTokenDeCookies } from "@adogtame/shared";
