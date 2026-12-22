@@ -1,0 +1,79 @@
+name: CI
+
+# Solo valida, sin acceso a AWS. El despliegue está en cd.yml, que llama a este workflow.
+on:
+  pull_request:
+    branches: [dev, testing, main]
+  push:
+    branches: [testing]
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Solo se cancelan ejecuciones anteriores de un PR, nunca la validación de un despliegue.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Promoción: PR a testing o main, o push a testing. Exige además cobertura mínima y auditoría.
+  PROMOCION: ${{ (github.event_name == 'pull_request' && github.base_ref != 'dev') || (github.event_name == 'push' && github.ref == 'refs/heads/testing') }}
+
+jobs:
+  estatico:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - if: env.PROMOCION == 'true'
+        run: npm audit --omit=dev --audit-level=high
+
+
+  unitarias:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - if: env.PROMOCION != 'true'
+        run: npm test
+      - if: env.PROMOCION == 'true'
+        run: npm run test:coverage
+
+
+  integracion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: docker compose up -d
+      - run: npm run test:integration
+
+
+  CI:
+    name: CI
+    needs: [estatico, unitarias, integracion]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fallar si algún trabajo no terminó bien
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1

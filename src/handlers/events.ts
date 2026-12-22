@@ -1,15 +1,17 @@
-import type { SQSBatchResponse, SQSEvent } from "aws-lambda";
+import { crearCorreoSes } from "@adogtame/shared/email";
+import { createDataApiDb, dataApiConfigFromEnv, dbNoDisponible } from "../db/client.js";
+import { crearConsumidor } from "../consumer.js";
+import { createDynamoSessionStore, createDynamoTokenStore } from "../lib/dynamo-sessions.js";
 
-/**
- * Consumes the events this service subscribes to (adog_MS.md §7).
- * Each SQS record wraps an SNS notification whose `tipo` attribute names the event.
- * Handlers per event type are added with the business logic (I1).
- */
-export const handler = async (event: SQSEvent): Promise<SQSBatchResponse> => {
-  for (const record of event.Records) {
-    const notification = JSON.parse(record.body);
-    const tipo = notification.MessageAttributes?.tipo?.Value ?? "desconocido";
-    console.log(JSON.stringify({ service: "auth", tipo, messageId: notification.MessageId }));
-  }
-  return { batchItemFailures: [] };
-};
+const dbConfig = dataApiConfigFromEnv();
+const tabla = process.env.SESSIONS_TABLE!;
+
+export const handler = crearConsumidor({
+  db: dbConfig ? createDataApiDb(dbConfig) : dbNoDisponible(),
+  sessions: createDynamoSessionStore(tabla),
+  eventos: createDynamoTokenStore(tabla),
+  correo: crearCorreoSes({
+    remitente: process.env.EMAIL_SENDER ?? "no-reply@adogtame.vieerr.xyz",
+    registrarEnlaces: process.env.EMAIL_LOG_LINKS === "true",
+  }),
+});
