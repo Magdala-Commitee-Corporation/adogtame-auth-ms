@@ -6,12 +6,37 @@
   "scripts": {
     "dev": "sst dev --stage dev",
     "deploy:dev": "sst deploy --stage dev",
-    "deploy:prod": "sst deploy --stage prod"
+    "deploy:prod": "sst deploy --stage prod",
+    "test": "node --no-wasm-code-gc --import tsx --test test/*.test.ts",
+    "test:coverage": "node --no-wasm-code-gc --import tsx --test --experimental-test-coverage --test-coverage-exclude=\"test/**\" --test-coverage-lines=90 --test-coverage-branches=90 --test-coverage-functions=85 test/*.test.ts",
+    "test:integration": "node --env-file=.env.integration.testing --import tsx --test test/integracion/*.test.ts",
+    "lint": "biome lint",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "AWS_PROFILE=bier-personal tsx scripts/db.ts migrate",
+    "db:seed": "AWS_PROFILE=bier-personal tsx scripts/db.ts seed",
+    "db:seed-admin": "AWS_PROFILE=bier-personal tsx scripts/seed-admin.ts"
   },
   "devDependencies": {
+    "@aws-sdk/client-ssm": "^3.1176.0",
+    "@biomejs/biome": "2.6.11",
+    "@electric-sql/pglite": "^0.6.0",
     "@types/aws-lambda": "^8.10.164",
     "@types/node": "^26.6.6",
+    "drizzle-kit": "^0.31.11",
     "sst": "^4.17.2",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@adogtame/shared": "github:Magdala-Commitee-Corporation/adogtame-shared#v0.2.3",
+    "@aws-sdk/client-dynamodb": "^3.1191.0",
+    "@aws-sdk/client-lambda": "^3.1191.0",
+    "@aws-sdk/client-rds-data": "^3.1176.0",
+    "@aws-sdk/client-sns": "^3.1176.0",
+    "@aws-sdk/lib-dynamodb": "^3.1191.0",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^4.13.21",
+    "zod": "^4.6.7"
   }
 }
