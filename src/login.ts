@@ -59,7 +59,7 @@ export const iniciarSesion = async (
   datos: z.infer<typeof loginSchema>,
 ): Promise<{ token: string; identidad: Identidad }> => {
   const cuenta = await buscarCuenta(db, datos.correo);
-  if (!cuenta || !cuenta.contrasenaHash) {
+  if (!cuenta?.contrasenaHash) {
     await verifyPassword(datos.contrasena, await (hashFalso ??= hashPassword("contrasena-falsa")));
     throw credencialesInvalidas();
   }

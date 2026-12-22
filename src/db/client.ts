@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/aws-data-api/pg";
 import * as schema from "./schema.js";
 
 /** Any Drizzle PostgreSQL database with this schema: Data API in AWS, PGlite in tests. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+// biome-ignore lint/suspicious/noExplicitAny: el tercer parámetro depende del controlador (Data API o PGlite).
 export type Db = PgDatabase<PgQueryResultHKT, typeof schema, any>;
 
 export interface DataApiConfig {

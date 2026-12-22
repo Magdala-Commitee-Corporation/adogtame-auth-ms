@@ -2,7 +2,7 @@
  * What the account flows need besides the request: database, sessions, email links and the
  * dependencies on other services. Built by `app.ts` (HTTP), `internal.ts` and the events consumer.
  */
-import { type PerroTarjeta } from "@adogtame/shared";
+import type { PerroTarjeta } from "@adogtame/shared";
 import { type ClienteInterno, conErroresComoDependencia } from "@adogtame/shared/internal";
 import type { Db } from "./db/client.js";
 import type { SessionStore } from "./sessions.js";

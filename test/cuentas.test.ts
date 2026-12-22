@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { type Identidad } from "@adogtame/shared";
+import type { Identidad } from "@adogtame/shared";
 import { entornoConIdentidad as entornoIdentidad } from "@adogtame/shared/testing";
 import { usuario } from "../src/db/schema.js";
 import { resolverSesion } from "../src/sessions.js";

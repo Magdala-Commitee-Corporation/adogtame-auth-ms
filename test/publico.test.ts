@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { type Identidad } from "@adogtame/shared";
+import type { Identidad } from "@adogtame/shared";
 import type { ServicioCorreo } from "@adogtame/shared/email";
 import type { Idempotencia } from "@adogtame/shared/events";
 import { eq } from "drizzle-orm";

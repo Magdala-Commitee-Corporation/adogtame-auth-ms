@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { entornoConIdentidad } from "@adogtame/shared/testing";
 import { eq } from "drizzle-orm";
 import { crearAutorizador } from "../src/authorizer.js";
 import { crearAdministrador } from "../src/db/seed-admin.js";
@@ -62,7 +61,7 @@ describe("login (RF-07)", () => {
 
   test("wrong password, unknown email and deleted account give the same generic answer", async () => {
     const { call, db } = await createTestApp();
-    const u = await cuenta(db, "ana@example.com");
+    await cuenta(db, "ana@example.com");
     await cuenta(db, "baja@example.com");
     await db.update(usuario).set({ eliminado: true }).where(eq(usuario.correo, "baja@example.com"));
     const respuestas = [];

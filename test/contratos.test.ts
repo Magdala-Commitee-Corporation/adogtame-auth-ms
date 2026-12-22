@@ -8,7 +8,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { ApiError } from "@adogtame/shared";
+import type { ApiError } from "@adogtame/shared";
 import { contratos } from "@adogtame/shared/contracts";
 import { type RespuestaInterna, type SolicitudInterna, crearClienteInterno } from "@adogtame/shared/internal";
 import { crearListadorDogs, crearVerificadorRequests } from "../src/contexto.js";
